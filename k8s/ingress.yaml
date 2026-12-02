@@ -7,6 +7,9 @@ metadata:
     # SSE status streams are long-lived: do not buffer or time them out early.
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "1800"
+    # Per-client-IP limits (the app only sees the proxy's address): concurrent connections, incl. SSE streams
+    nginx.ingress.kubernetes.io/limit-connections: "20"
+    nginx.ingress.kubernetes.io/limit-rps: "20"
 spec:
   ingressClassName: nginx
   tls:

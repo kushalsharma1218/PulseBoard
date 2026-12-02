@@ -33,10 +33,12 @@ public class StatusPageController {
 
     private final JdbcTemplate jdbc;
     private final StatusService service;
+    private final StatusProperties props;
 
-    public StatusPageController(JdbcTemplate jdbc, StatusService service) {
+    public StatusPageController(JdbcTemplate jdbc, StatusService service, StatusProperties props) {
         this.jdbc = jdbc;
         this.service = service;
+        this.props = props;
     }
 
     @PostMapping
@@ -51,6 +53,12 @@ public class StatusPageController {
                 Integer.class, args);
         if (owned == null || owned != ids.size()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "unknown monitor in monitorIds");
+        }
+        Integer pages = jdbc.queryForObject("SELECT count(*) FROM status_pages WHERE owner_id = ?", Integer.class,
+                jwt.getSubject());
+        if (pages != null && pages >= props.maxPagesPerOwner()) {   // soft limit: concurrent creates may pass it by a few
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "status page limit reached (" + props.maxPagesPerOwner() + ")");
         }
         UUID pageId = UUID.randomUUID();
         try {

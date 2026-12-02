@@ -75,6 +75,17 @@ class StatusPagesIT extends AbstractIT {
     }
 
     @Test
+    void ownersCannotCreateUnlimitedPages() throws Exception {
+        String owner = "page-hoarder-" + UUID.randomUUID();
+        UUID m = monitor(owner, "API");
+        for (int i = 0; i < 20; i++) createPage(owner, slug(), m);   // default limit: 20
+        mvc.perform(post("/api/status-pages").with(user(owner)).contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("slug", slug(), "title", "one too many",
+                                "monitorIds", List.of(m)))))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
     void stateFollowsChecksAndIncidents() throws Exception {
         UUID m = monitor("alice", "API");
         String slug = slug();

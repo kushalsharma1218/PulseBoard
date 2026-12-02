@@ -58,9 +58,12 @@ public class StatusStreams {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         Subscriber s = new Subscriber(slug);
         var set = subs.computeIfAbsent(slug, k -> new CopyOnWriteArraySet<>());
-        synchronized (set) {   // cap check + add must be atomic
+        synchronized (subs) {   // cap checks + add must be atomic; removals only lower the counts
             if (set.size() >= props.maxSubscribersPerPage()) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "too many viewers on this page");
+            }
+            if (totalSubscribers() >= props.maxSubscribersTotal()) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "too many live viewers");
             }
             set.add(s);
         }
