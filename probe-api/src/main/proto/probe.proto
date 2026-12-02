@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package pulseboard.probe.v1;
+
+option java_multiple_files = true;
+option java_package = "io.pulseboard.probe.v1";
+option java_outer_classname = "ProbeProto";
+
+service Probe {
+  // Performs one HTTP check from this agent's region. Never fails for target problems:
+  // those are reported as up=false with an error message.
+  rpc Check(CheckRequest) returns (CheckResponse);
+}
+
+message CheckRequest {
+  string url = 1;
+  string method = 2;          // GET, HEAD, POST, PUT (default GET)
+  int32 expected_status = 3;  // default 200
+  int32 timeout_ms = 4;       // default 10000, capped at 30000
+}
+
+message CheckResponse {
+  bool up = 1;
+  int32 status_code = 2;      // 0 when no HTTP response was received
+  int64 latency_ms = 3;
+  string error = 4;           // empty when up
+  string region = 5;
+}

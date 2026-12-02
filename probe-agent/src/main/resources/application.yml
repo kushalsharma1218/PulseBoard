@@ -1,0 +1,14 @@
+spring:
+  application:
+    name: pulseboard-probe-agent
+probe:
+  region: ${PROBE_REGION:local}
+  grpc-port: ${PROBE_GRPC_PORT:9090}
+  # TLS is mandatory unless allow-plaintext is set (local dev only). Add client-ca-file for mTLS.
+  allow-plaintext: ${PROBE_ALLOW_PLAINTEXT:false}
+  tls:
+    cert-file: ${PROBE_TLS_CERT:}
+    key-file: ${PROBE_TLS_KEY:}
+    client-ca-file: ${PROBE_TLS_CLIENT_CA:}
+  # Dev/test only: allows probing loopback/private ranges. Keep false in production.
+  allow-private-addresses: ${PROBE_ALLOW_PRIVATE:false}
