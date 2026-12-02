@@ -1,0 +1,22 @@
+{
+  "realm": "pulseboard",
+  "enabled": true,
+  "clients": [
+    {
+      "clientId": "pulseboard-api",
+      "enabled": true,
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": ["*"],
+      "webOrigins": ["*"]
+    }
+  ],
+  "users": [
+    {
+      "username": "demo",
+      "enabled": true,
+      "email": "demo@pulseboard.local",
+      "credentials": [{ "type": "password", "value": "demo", "temporary": false }]
+    }
+  ]
+}

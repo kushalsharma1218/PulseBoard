@@ -21,11 +21,14 @@ public class Monitor {
     @Column(name = "interval_seconds") private int intervalSeconds = 30;
     private String regions = "us-east";
     private boolean enabled = true;
+    @Column(name = "owner_id") private String ownerId;
     @Column(name = "created_at") private Instant createdAt = Instant.now();
 
     protected Monitor() {}
 
-    public Monitor(UUID id) { this.id = id; }
+    public Monitor(UUID id, String ownerId) { this.id = id; this.ownerId = ownerId; }
+
+    public String getOwnerId() { return ownerId; }
 
     public void apply(MonitorRequest r) {
         this.name = r.name();
@@ -43,6 +46,7 @@ public class Monitor {
     }
 
     public UUID getId() { return id; }
+    public String getName() { return name; }
     public String getUrl() { return url; }
     public String getMethod() { return method; }
     public int getExpectedStatus() { return expectedStatus; }

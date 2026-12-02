@@ -1,67 +1,63 @@
 package io.pulseboard.monitor;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.is;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import com.jayway.jsonpath.JsonPath;
+import io.pulseboard.AbstractIT;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.http.MediaType;
 
-@Testcontainers
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class MonitorControllerIT {
+class MonitorControllerIT extends AbstractIT {
 
-    @Container
-    @ServiceConnection
-    static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("postgres:16-alpine");
+    private String body(String url) throws Exception {
+        return json.writeValueAsString(Map.of("name", "Home", "url", url, "regions", List.of("us-east", "eu-west")));
+    }
 
-    @Autowired TestRestTemplate rest;
-
-    private Map<String, Object> body(String url) {
-        return Map.of("name", "Home", "url", url, "regions", java.util.List.of("us-east", "eu-west"));
+    private String create(String url) throws Exception {
+        String res = mvc.perform(post("/api/monitors").with(user("alice")).contentType(MediaType.APPLICATION_JSON)
+                        .content(body(url)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        return JsonPath.read(res, "$.id");
     }
 
     @Test
-    void createReturns201WithIdAndDefaults() {
-        ResponseEntity<Map> r = rest.postForEntity("/api/monitors", body("https://example.com"), Map.class);
-        assertThat(r.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat(r.getBody().get("id")).isNotNull();
-        assertThat(r.getBody().get("intervalSeconds")).isEqualTo(30);
-        assertThat(r.getBody().get("method")).isEqualTo("GET");
-        assertThat(r.getBody().get("expectedStatus")).isEqualTo(200);
+    void createReturns201WithIdAndDefaults() throws Exception {
+        mvc.perform(post("/api/monitors").with(user("alice")).contentType(MediaType.APPLICATION_JSON)
+                        .content(body("https://example.com")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").exists())
+                .andExpect(jsonPath("$.intervalSeconds", is(30)))
+                .andExpect(jsonPath("$.method", is("GET")))
+                .andExpect(jsonPath("$.expectedStatus", is(200)));
     }
 
     @Test
-    void invalidUrlReturns400() {
-        ResponseEntity<Map> r = rest.postForEntity("/api/monitors", body("not-a-url"), Map.class);
-        assertThat(r.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    void invalidUrlReturns400() throws Exception {
+        mvc.perform(post("/api/monitors").with(user("alice")).contentType(MediaType.APPLICATION_JSON)
+                        .content(body("not-a-url")))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
-    void getMissingReturns404() {
-        ResponseEntity<Map> r = rest.getForEntity("/api/monitors/" + UUID.randomUUID(), Map.class);
-        assertThat(r.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    void getMissingReturns404() throws Exception {
+        mvc.perform(get("/api/monitors/" + UUID.randomUUID()).with(user("alice")))
+                .andExpect(status().isNotFound());
     }
 
     @Test
-    void updateThenDelete() {
-        Map created = rest.postForEntity("/api/monitors", body("https://example.com"), Map.class).getBody();
-        String id = (String) created.get("id");
-
-        rest.put("/api/monitors/" + id, body("https://example.org"));
-        Map fetched = rest.getForEntity("/api/monitors/" + id, Map.class).getBody();
-        assertThat(fetched.get("url")).isEqualTo("https://example.org");
-
-        rest.delete("/api/monitors/" + id);
-        assertThat(rest.getForEntity("/api/monitors/" + id, Map.class).getStatusCode())
-                .isEqualTo(HttpStatus.NOT_FOUND);
+    void updateThenDelete() throws Exception {
+        String id = create("https://example.com");
+        mvc.perform(put("/api/monitors/" + id).with(user("alice")).contentType(MediaType.APPLICATION_JSON)
+                        .content(body("https://example.org")))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/monitors/" + id).with(user("alice")))
+                .andExpect(jsonPath("$.url", is("https://example.org")));
+        mvc.perform(delete("/api/monitors/" + id).with(user("alice"))).andExpect(status().isNoContent());
+        mvc.perform(get("/api/monitors/" + id).with(user("alice"))).andExpect(status().isNotFound());
     }
 }
