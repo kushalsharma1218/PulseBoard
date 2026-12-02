@@ -1,0 +1,16 @@
+spring:
+  application:
+    name: pulseboard-control-plane
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/pulseboard}
+    username: ${DB_USER:pulseboard}
+    password: ${DB_PASSWORD:pulseboard}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
