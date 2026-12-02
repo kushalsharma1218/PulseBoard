@@ -32,20 +32,21 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 public class StatusStreams {
 
     private static final Logger log = LoggerFactory.getLogger(StatusStreams.class);
-    private static final long EMITTER_TIMEOUT_MS = 30 * 60 * 1000L;
-
     private final class Subscriber {
         final String slug;
-        final SseEmitter emitter = new SseEmitter(EMITTER_TIMEOUT_MS);
+        final String owner;
+        final SseEmitter emitter = new SseEmitter(props.maxStreamMinutes() * 60_000L);
         final AtomicReference<StatusPageView> pending = new AtomicReference<>();
         final AtomicBoolean draining = new AtomicBoolean();
 
-        Subscriber(String slug) { this.slug = slug; }
+        Subscriber(String slug, String owner) { this.slug = slug; this.owner = owner; }
     }
 
     private final StatusService service;
     private final StatusProperties props;
     private final Map<String, Set<Subscriber>> subs = new ConcurrentHashMap<>();
+    /** Live connections per page owner. Guarded by {@code synchronized (subs)}. */
+    private final Map<String, Integer> perOwner = new java.util.HashMap<>();
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     public StatusStreams(StatusService service, StatusProperties props) {
@@ -56,16 +57,21 @@ public class StatusStreams {
     public SseEmitter subscribe(String slug) {
         StatusPageView snapshot = service.view(slug)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-        Subscriber s = new Subscriber(slug);
+        String owner = service.ownerOf(slug).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        Subscriber s = new Subscriber(slug, owner);
         var set = subs.computeIfAbsent(slug, k -> new CopyOnWriteArraySet<>());
-        synchronized (subs) {   // cap checks + add must be atomic; removals only lower the counts
+        synchronized (subs) {   // cap checks + add must be atomic
             if (set.size() >= props.maxSubscribersPerPage()) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "too many viewers on this page");
+            }
+            if (perOwner.getOrDefault(owner, 0) >= props.maxSubscribersPerOwner()) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "too many viewers on these pages");
             }
             if (totalSubscribers() >= props.maxSubscribersTotal()) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "too many live viewers");
             }
             set.add(s);
+            perOwner.merge(owner, 1, Integer::sum);
         }
         Runnable cleanup = () -> remove(s);
         s.emitter.onCompletion(cleanup);
@@ -132,7 +138,11 @@ public class StatusStreams {
      */
     private void remove(Subscriber s) {
         var set = subs.get(s.slug);
-        if (set != null) set.remove(s);
+        if (set != null && set.remove(s)) {   // remove() may run more than once per subscriber; count it once
+            synchronized (subs) {
+                perOwner.computeIfPresent(s.owner, (k, n) -> n <= 1 ? null : n - 1);
+            }
+        }
     }
 
     @PreDestroy

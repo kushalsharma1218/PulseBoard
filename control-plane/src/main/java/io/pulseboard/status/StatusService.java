@@ -86,6 +86,12 @@ public class StatusService {
                 + "AND monitor_id IN (" + in + ")", UUID.class, monitorIds.toArray()));
     }
 
+    /** Owner of a page, for per-owner live-viewer budgets. */
+    public Optional<String> ownerOf(String slug) {
+        return jdbc.queryForList("SELECT owner_id FROM status_pages WHERE slug = ?", String.class, slug)
+                .stream().findFirst();
+    }
+
     /** Slugs of all pages that show this monitor. */
     public List<String> slugsShowing(UUID monitorId) {
         return jdbc.queryForList("SELECT DISTINCT p.slug FROM status_pages p JOIN status_page_monitors pm "
