@@ -16,6 +16,11 @@ public status pages over SSE.
 
 Modules: `probe-api` (proto + shared address policy), `probe-agent`, `control-plane`.
 
+Documentation:
+- [User guide](docs/USER_GUIDE.md): step by step, from starting the stack to alerts and status pages
+- [High-level design](docs/design/HLD.md): architecture, flows, decisions, security, deployment
+- [Low-level design](docs/design/LLD.md): packages, schemas, topics, Redis keys, sequence and state diagrams, API
+
 ## Run locally
 
 Requires JDK 21, Maven, Docker.
