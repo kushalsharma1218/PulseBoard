@@ -98,6 +98,10 @@ public class StatusStreams {
         return set == null ? 0 : set.size();
     }
 
+    public int totalSubscribers() {
+        return subs.values().stream().mapToInt(Set::size).sum();
+    }
+
     private void push(Subscriber s, StatusPageView view) {
         s.pending.set(view);
         if (s.draining.compareAndSet(false, true)) executor.execute(() -> drain(s));

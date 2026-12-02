@@ -4,6 +4,8 @@ spring:
 probe:
   region: ${PROBE_REGION:local}
   grpc-port: ${PROBE_GRPC_PORT:9090}
+  # Prometheus /metrics and /healthz; set to -1 to disable.
+  metrics-port: ${PROBE_METRICS_PORT:9091}
   # TLS is mandatory unless allow-plaintext is set (local dev only). Add client-ca-file for mTLS.
   allow-plaintext: ${PROBE_ALLOW_PLAINTEXT:false}
   tls:

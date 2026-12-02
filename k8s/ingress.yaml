@@ -1,0 +1,22 @@
+# Only the API port is routed. The management port (9080: metrics, health) has no Service or Ingress route.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: control-plane
+  annotations:
+    # SSE status streams are long-lived: do not buffer or time them out early.
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "1800"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [pulseboard.example.com]
+      secretName: pulseboard-tls
+  rules:
+    - host: pulseboard.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: control-plane, port: {name: http}}

@@ -16,6 +16,9 @@
       "username": "demo",
       "enabled": true,
       "email": "demo@pulseboard.local",
+      "emailVerified": true,
+      "firstName": "Demo",
+      "lastName": "User",
       "credentials": [{ "type": "password", "value": "demo", "temporary": false }]
     }
   ]

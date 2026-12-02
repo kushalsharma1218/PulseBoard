@@ -1,0 +1,133 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe-agent-us-east
+  labels: {app: probe-agent, region: us-east}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: probe-agent, region: us-east}
+  template:
+    metadata:
+      labels: {app: probe-agent, region: us-east}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9091"
+        prometheus.io/path: /metrics
+    spec:
+      automountServiceAccountToken: false
+      # In a real multi-region setup pin each Deployment to nodes in that region, e.g.
+      # nodeSelector: {topology.kubernetes.io/region: us-east}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: probe-agent
+          image: pulseboard/probe-agent:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: grpc, containerPort: 9090}
+            - {name: metrics, containerPort: 9091}
+          env:
+            - {name: PROBE_us-east, value: us-east}
+            - {name: PROBE_TLS_CERT, value: /tls/tls.crt}
+            - {name: PROBE_TLS_KEY, value: /tls/tls.key}
+            - {name: PROBE_TLS_CLIENT_CA, value: /tls/ca.crt}   # mTLS: only the control-plane may call
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 384Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: tls, mountPath: /tls, readOnly: true}
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            tcpSocket: {port: grpc}
+            periodSeconds: 5
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - name: tls
+          secret: {secretName: probe-agent-tls}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: probe-agent-us-east
+spec:
+  selector: {app: probe-agent, region: us-east}
+  ports:
+    - {name: grpc, port: 9090, targetPort: grpc}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe-agent-eu-west
+  labels: {app: probe-agent, region: eu-west}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: probe-agent, region: eu-west}
+  template:
+    metadata:
+      labels: {app: probe-agent, region: eu-west}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9091"
+        prometheus.io/path: /metrics
+    spec:
+      automountServiceAccountToken: false
+      # In a real multi-region setup pin each Deployment to nodes in that region, e.g.
+      # nodeSelector: {topology.kubernetes.io/region: eu-west}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: probe-agent
+          image: pulseboard/probe-agent:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: grpc, containerPort: 9090}
+            - {name: metrics, containerPort: 9091}
+          env:
+            - {name: PROBE_eu-west, value: eu-west}
+            - {name: PROBE_TLS_CERT, value: /tls/tls.crt}
+            - {name: PROBE_TLS_KEY, value: /tls/tls.key}
+            - {name: PROBE_TLS_CLIENT_CA, value: /tls/ca.crt}   # mTLS: only the control-plane may call
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 384Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: tls, mountPath: /tls, readOnly: true}
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            tcpSocket: {port: grpc}
+            periodSeconds: 5
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - name: tls
+          secret: {secretName: probe-agent-tls}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: probe-agent-eu-west
+spec:
+  selector: {app: probe-agent, region: eu-west}
+  ports:
+    - {name: grpc, port: 9090, targetPort: grpc}

@@ -36,11 +36,18 @@ spring:
         enable.idempotence: true
         request.timeout.ms: 5000
         delivery.timeout.ms: 8000   # must be >= linger.ms + request.timeout.ms; keep < ResultPublisher's 10s wait
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
   jpa:
     open-in-view: false
     hibernate:
       ddl-auto: validate
 pulseboard:
+  alerts:
+    webhook-url: ${ALERT_WEBHOOK_URL:}
+    webhook-secret: ${ALERT_WEBHOOK_SECRET:}
   scheduler:
     enabled: true
     poll-millis: 5000
@@ -53,8 +60,25 @@ pulseboard:
       key-file: ${PROBE_TLS_KEY:}
     endpoints:
       us-east: ${PROBE_US_EAST:localhost:9090}
+      eu-west: ${PROBE_EU_WEST:localhost:9090}
 management:
+  # Separate port: never exposed through the public Ingress, only scraped/probed inside the cluster.
+  server:
+    port: ${MANAGEMENT_PORT:9080}
   endpoints:
     web:
       exposure:
         include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLE_RATE:0.1}
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+  metrics:
+    tags:
+      application: pulseboard-control-plane

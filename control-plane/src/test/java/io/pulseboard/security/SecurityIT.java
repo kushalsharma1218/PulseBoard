@@ -38,7 +38,8 @@ class SecurityIT extends AbstractIT {
     }
 
     @Test
-    void healthIsPublic() throws Exception {
-        mvc.perform(get("/actuator/health")).andExpect(status().isOk());
+    void actuatorIsNotPublicOnTheApiPort() throws Exception {
+        // health/metrics are served on the separate management port (see MetricsEndpointIT)
+        mvc.perform(get("/actuator/health")).andExpect(status().isUnauthorized());
     }
 }

@@ -25,8 +25,18 @@ public class ProbeAgentApplication {
     }
 
     @Bean
-    ProbeService probeService(@Value("${probe.region}") String region, HttpChecker checker) {
-        return new ProbeService(region, checker);
+    AgentMetrics agentMetrics(@Value("${probe.region}") String region) { return new AgentMetrics(region); }
+
+    /** Prometheus scrape + k8s health on a side port. Negative port disables it. */
+    @Bean(destroyMethod = "stop")
+    MetricsServer metricsServer(@Value("${probe.metrics-port:9091}") int port, AgentMetrics metrics)
+            throws IOException {
+        return MetricsServer.enabled(port) ? new MetricsServer(port, metrics) : null;
+    }
+
+    @Bean
+    ProbeService probeService(@Value("${probe.region}") String region, HttpChecker checker, AgentMetrics metrics) {
+        return new ProbeService(region, checker, metrics);
     }
 
     /**

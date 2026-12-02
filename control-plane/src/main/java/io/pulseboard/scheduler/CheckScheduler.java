@@ -32,7 +32,11 @@ public class CheckScheduler {
     private final ResultSink sink;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
-    public CheckScheduler(MonitorRepository monitors, FencedLock lock, ProbeClient probes, ResultSink sink) {
+    private final io.pulseboard.observability.CheckMetrics metrics;
+
+    public CheckScheduler(MonitorRepository monitors, FencedLock lock, ProbeClient probes, ResultSink sink,
+                          io.pulseboard.observability.CheckMetrics metrics) {
+        this.metrics = metrics;
         this.monitors = monitors;
         this.lock = lock;
         this.probes = probes;
@@ -78,8 +82,10 @@ public class CheckScheduler {
         if (token.isEmpty()) return false;
         CheckResult result = probes.check(m, region);
         if (lock.commit(resource, token.get())) {
+            metrics.recordCheck(region, result.up(), result.latencyMs());
             sink.accept(result);
         } else {
+            metrics.recordStaleDrop();
             log.warn("dropping stale result for {} (token {} superseded)", resource, token.get());
         }
         return true;

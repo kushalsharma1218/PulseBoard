@@ -26,7 +26,11 @@ public class OutboxRelay {
     private final WebhookNotifier notifier;
     private final AlertProperties props;
 
-    public OutboxRelay(JdbcTemplate jdbc, WebhookNotifier notifier, AlertProperties props) {
+    private final io.pulseboard.observability.AlertMetrics metrics;
+
+    public OutboxRelay(JdbcTemplate jdbc, WebhookNotifier notifier, AlertProperties props,
+                       io.pulseboard.observability.AlertMetrics metrics) {
+        this.metrics = metrics;
         this.jdbc = jdbc;
         this.notifier = notifier;
         this.props = props;
@@ -50,7 +54,9 @@ public class OutboxRelay {
                 notifier.deliver(m);
                 jdbc.update("UPDATE alert_outbox SET status='SENT', sent_at=now(), last_error=NULL WHERE id=?", m.id());
                 delivered++;
+                metrics.sent();
             } catch (CallNotPermittedException e) {
+                metrics.deferred();
                 // Breaker open: nothing was sent, so this must not consume one of the row's attempts.
                 jdbc.update("UPDATE alert_outbox SET next_attempt_at = now() + (? * interval '1 second'), "
                         + "last_error='circuit open' WHERE id=?", props.circuitOpenSeconds(), m.id());
@@ -78,11 +84,13 @@ public class OutboxRelay {
         int attempts = m.attempts() + 1;
         String error = truncate(e.getClass().getSimpleName() + ": " + e.getMessage());
         if (attempts >= props.maxAttempts()) {
+            metrics.dead();
             log.error("alert {} dead-lettered after {} attempts: {}", m.id(), attempts, error);
             jdbc.update("UPDATE alert_outbox SET status='FAILED', attempts=?, last_error=? WHERE id=?",
                     attempts, error, m.id());
         } else {
             long backoffSeconds = Math.min(300L, 5L << Math.min(attempts - 1, 6));   // 5s,10s,20s ... cap 5min
+            metrics.retry();
             log.warn("alert {} attempt {} failed, retry in {}s: {}", m.id(), attempts, backoffSeconds, error);
             jdbc.update("UPDATE alert_outbox SET attempts=?, last_error=?, "
                             + "next_attempt_at = now() + (? * interval '1 second') WHERE id=?",
