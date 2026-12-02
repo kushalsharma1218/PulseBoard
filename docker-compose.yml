@@ -61,6 +61,11 @@ services:
       - ./keycloak/pulseboard-realm.json:/opt/keycloak/data/import/pulseboard-realm.json:ro
     ports: ["8081:8080"]
 
+  # Catches the sign-up verification and password-reset emails Keycloak sends. Inbox: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.21
+    ports: ["8025:8025"]
+
   # ---- the application itself: `docker compose --profile app up --build` ----
   probe-agent-us-east:
     profiles: [app]

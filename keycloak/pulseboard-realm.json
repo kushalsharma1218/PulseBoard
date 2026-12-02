@@ -1,14 +1,33 @@
 {
   "realm": "pulseboard",
   "enabled": true,
+  "registrationAllowed": true,
+  "registrationEmailAsUsername": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "verifyEmail": true,
+  "resetPasswordAllowed": true,
+  "bruteForceProtected": true,
+  "failureFactor": 5,
+  "waitIncrementSeconds": 60,
+  "maxFailureWaitSeconds": 900,
+  "passwordPolicy": "length(10) and notUsername and notEmail",
+  "smtpServer": {
+    "host": "mailpit",
+    "port": "1025",
+    "from": "no-reply@pulseboard.local",
+    "fromDisplayName": "Pulseboard"
+  },
   "clients": [
     {
       "clientId": "pulseboard-api",
       "enabled": true,
       "publicClient": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": true,
-      "redirectUris": ["*"],
-      "webOrigins": ["*"]
+      "redirectUris": [],
+      "webOrigins": []
     }
   ],
   "users": [
@@ -19,7 +38,7 @@
       "emailVerified": true,
       "firstName": "Demo",
       "lastName": "User",
-      "credentials": [{ "type": "password", "value": "demo", "temporary": false }]
+      "credentials": [{ "type": "password", "value": "pulseboard-demo", "temporary": false }]
     }
   ]
 }
