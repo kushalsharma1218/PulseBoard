@@ -1,0 +1,40 @@
+type Query {
+    "Your monitors, newest first. limit is capped at 100."
+    monitors(limit: Int = 50, offset: Int = 0): [Monitor!]!
+    "null if it does not exist or is not yours."
+    monitor(id: ID!): Monitor
+    "Full-text search over your monitors' names and URLs (typo tolerant, prefix aware). limit is capped at 50."
+    searchMonitors(query: String!, limit: Int = 20): [Monitor!]!
+}
+
+type Monitor {
+    id: ID!
+    name: String!
+    url: String!
+    method: String!
+    expectedStatus: Int!
+    intervalSeconds: Int!
+    regions: [String!]!
+    enabled: Boolean!
+    createdAt: String!
+    "Most recent check in the last 24h, or null."
+    latestResult: CheckResult
+    "Newest first. limit is capped at 50."
+    incidents(limit: Int = 10): [Incident!]!
+}
+
+type CheckResult {
+    region: String!
+    up: Boolean!
+    statusCode: Int!
+    latencyMs: Int!
+    error: String
+    checkedAt: String!
+}
+
+type Incident {
+    id: ID!
+    status: String!
+    openedAt: String!
+    resolvedAt: String
+}
