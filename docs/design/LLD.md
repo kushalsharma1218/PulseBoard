@@ -42,7 +42,7 @@ flowchart LR
 | `results` | `ResultPublisher`, `KafkaTopics` | Publish `CheckResult` JSON to `check-results` |
 | `history` | `ResultConsumer`, `ResultStore`, `CassandraSchema`, `HistoryController` | Write and read Cassandra history |
 | `incident` | `IncidentTopology`, `IncidentProcessor`, `IncidentWriter`, `IncidentQueries` | Windowed detection, persistence, queries |
-| `alert` | `Outbox`, `OutboxRelay`, `WebhookNotifier`, `AlertProperties` | Transactional outbox and delivery |
+| `alert` | `Outbox`, `OutboxRelay`, `WebhookNotifier`, `OwnerWebhooks`, `WebhookSettingsController`, `AlertProperties` | Transactional outbox, user webhooks and delivery |
 | `status` | `StatusService`, `StatusStreams`, `StatusPublisher`, `PublicStatusController`, `StatusPageController` | Public pages, SSE, cross-instance fan-out |
 | `search` | `MonitorIndexer`, `SearchSync` | Elasticsearch index kept in step after commit |
 | `graphql` | `MonitorGraphqlController` | Owner-scoped GraphQL resolvers |
@@ -50,12 +50,13 @@ flowchart LR
 
 ## 2. Data model
 
-### 2.1 PostgreSQL (Flyway V1 to V5)
+### 2.1 PostgreSQL (Flyway V1 to V6)
 
 ```mermaid
 erDiagram
     monitors ||--o{ incidents : "has"
     incidents ||--o{ alert_outbox : "produces"
+    owner_webhooks ||--o{ alert_outbox : "OWNER rows go to"
     status_pages ||--o{ status_page_monitors : "lists"
     monitors ||--o{ status_page_monitors : "shown on"
 
@@ -80,15 +81,23 @@ erDiagram
     }
     alert_outbox {
         uuid id PK
-        uuid incident_id "unique with type"
+        uuid incident_id "unique with type and destination"
         uuid monitor_id
         varchar type "incident.opened or incident.resolved"
+        varchar destination "OPERATOR or OWNER"
+        varchar owner_id "set for OWNER rows"
         text payload "JSON body"
-        varchar status "PENDING SENT FAILED"
+        varchar status "PENDING SENT FAILED CANCELLED"
         int attempts
         timestamptz next_attempt_at "due time and claim lease"
         text last_error
         timestamptz sent_at
+    }
+    owner_webhooks {
+        varchar owner_id PK "JWT sub"
+        text url "https, public"
+        varchar secret "whsec_ + 64 hex"
+        timestamptz updated_at
     }
     status_pages {
         uuid id PK
@@ -103,7 +112,8 @@ erDiagram
     }
 ```
 
-`UNIQUE (incident_id, type)` on `alert_outbox` means a replayed incident event cannot enqueue a second alert.
+`UNIQUE (incident_id, type, destination)` on `alert_outbox` means a replayed incident event cannot enqueue a
+second alert for the same destination.
 
 ### 2.2 Cassandra
 
@@ -266,7 +276,7 @@ sequenceDiagram
         W->>DB: upsert, set RESOLVED only if not already resolved
     end
     alt row changed (not a replay)
-        W->>DB: INSERT alert_outbox (Propagation.MANDATORY, same tx)
+        W->>DB: INSERT alert_outbox: OPERATOR row if configured,<br/>OWNER row if the owner has a webhook<br/>(Propagation.MANDATORY, same tx)
         W->>P: monitorChanged(id) -> registered as afterCommit
     end
     W->>DB: COMMIT
@@ -289,9 +299,14 @@ sequenceDiagram
     participant H as Webhook receiver
 
     Rel->>DB: UPDATE ... SET next_attempt_at = now() + lease<br/>WHERE id IN (SELECT ... PENDING AND due<br/>ORDER BY created_at LIMIT batch FOR UPDATE SKIP LOCKED)<br/>RETURNING rows
-    loop each claimed row (outside any transaction)
-        Rel->>N: deliver(row)
-        N->>H: POST payload<br/>Idempotency-Key: row id<br/>X-Pulseboard-Signature: sha256=HMAC(secret, body)
+    par each claimed row on its own virtual thread (outside any transaction)
+        Rel->>DB: OWNER row: read url and secret from owner_webhooks
+        alt webhook removed (or operator webhook unset)
+            Rel->>DB: status = CANCELLED
+        end
+        Rel->>N: deliver(row, target)
+        N->>N: resolve host; any non-public IP -> fail with "blocked address" (OWNER rows)
+        N->>H: POST payload, no redirects<br/>Idempotency-Key: row id<br/>X-Pulseboard-Signature: sha256=HMAC(target secret, body)
         alt 2xx
             Rel->>DB: status = SENT, sent_at = now()
         else circuit open (no call made)
@@ -309,12 +324,19 @@ stateDiagram-v2
     PENDING --> PENDING: claimed (lease) / retry with backoff / deferred by open circuit
     PENDING --> SENT: 2xx
     PENDING --> FAILED: maxAttempts reached (dead letter)
+    PENDING --> CANCELLED: destination no longer configured
     SENT --> [*]
+    CANCELLED --> [*]
     FAILED --> [*]
 ```
 
 The Resilience4j stack is `Retry(CircuitBreaker(httpCall))`: 3 quick in-process tries per attempt (200 ms apart),
-and a count-based breaker that opens after repeated failures so a dead receiver is not hammered.
+and a count-based breaker that opens after repeated failures so a dead receiver is not hammered. Breakers come
+from a registry keyed by destination (`alert-webhook` for the operator, `owner:<sub>` for each user), so one
+user's failing endpoint only defers their own alerts. Connect timeout is 5 s and response timeout 10 s.
+
+User webhooks go through a separate Apache HttpClient whose `DnsResolver` rejects any resolved address that
+`AddressPolicy.isPublic` refuses, the same filter the probe agent uses.
 
 Webhook body:
 
@@ -392,6 +414,8 @@ On startup the index is rebuilt from Postgres (`reindexAll`), which repairs any 
 | `GET /api/monitors/{id}/history?from=&to=&limit=` | JWT | Newest first, from Cassandra |
 | `GET /api/monitors/{id}/incidents` | JWT | Latest 100 |
 | `POST/GET /api/status-pages`, `DELETE /api/status-pages/{slug}` | JWT | Max 20 pages per owner, 50 monitors per page |
+| `GET/PUT/DELETE /api/alert-webhook` | JWT | One webhook per user; `PUT` returns the secret only when it creates the webhook (201) |
+| `POST /api/alert-webhook/rotate-secret` | JWT | Returns the new secret |
 | `GET /status/{slug}` | public | Cached 5 s |
 | `GET /status/{slug}/stream` | public | SSE |
 | `POST /graphql` | JWT | `monitors`, `monitor(id)`, `searchMonitors(query)`; `latestResult`, `incidents` fields |
@@ -409,7 +433,8 @@ On startup the index is rebuilt from Postgres (`reindexAll`), which repairs any 
 | `pulseboard.probes.endpoints.<region>` | `localhost:9090` | Agent address per region |
 | `pulseboard.probes.allow-plaintext` | false | Dev only |
 | `pulseboard.incidents.failure-threshold` / `window-seconds` / `stale-region-seconds` | 3 / 120 / 300 | Detection tuning |
-| `pulseboard.alerts.webhook-url` / `webhook-secret` | empty | Empty URL turns alerting off |
+| `pulseboard.alerts.webhook-url` / `webhook-secret` | empty | Operator copy of every alert; empty turns it off |
+| `pulseboard.alerts.allow-private-webhooks` | false | Lets user webhooks use http and private addresses (local development only) |
 | `pulseboard.alerts.max-attempts` | 10 | Before dead-lettering |
 | `pulseboard.status.cache-seconds` | 5 | Public view cache |
 | `pulseboard.status.max-subscribers-per-page` / `-per-owner` / `-total` | 500 / 1000 / 5000 | SSE caps per instance |

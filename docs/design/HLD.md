@@ -2,9 +2,9 @@
 
 ## 1. Overview
 
-Pulseboard watches websites and APIs. Each monitor is checked on a fixed interval, 30 seconds by default, from one
-or more regions. If a monitor keeps failing, Pulseboard opens an incident, sends an alert and updates the public
-status page right away. When the monitor recovers, the incident is resolved the same way.
+Pulseboard watches websites and APIs for anyone who signs up. Each monitor is checked on a fixed interval, 30 seconds by default, from one
+or more regions. If a monitor keeps failing, Pulseboard opens an incident, sends an alert to the owner's webhook
+and updates the public status page right away. When the monitor recovers, the incident is resolved the same way.
 
 Most of the design comes from a few requirements:
 
@@ -12,25 +12,27 @@ Most of the design comes from a few requirements:
 - A check result, once taken, should not be lost on its way to storage or to incident detection.
 - One slow or failed response should not page anyone. Three failures in two minutes should.
 - An alert should never be dropped, and the receiver should be able to tell when it has seen one before.
-- A user-supplied URL must never let someone reach internal networks through the probes.
+- A user-supplied URL, whether a monitor or a webhook, must never let someone reach internal networks.
 
 ## 2. System context
 
 ```mermaid
 flowchart LR
     owner["Monitor owner<br/>(REST / GraphQL client)"]
+    ops["Operator<br/>(optional copy of all alerts)"]
     visitor["Public visitor<br/>(status page)"]
     kc["Keycloak<br/>(identity)"]
     pb["Pulseboard"]
     targets["Monitored websites / APIs"]
-    hook["Alert webhook<br/>(Slack bridge, PagerDuty, ...)"]
+    hook["Owner's alert webhook<br/>(Slack bridge, PagerDuty, ...)"]
     prom["Prometheus / OTel collector"]
 
-    owner -- "login" --> kc
+    owner -- "sign up, verify email, login" --> kc
     owner -- "JWT: manage monitors, history, incidents" --> pb
     visitor -- "GET /status/{slug}, SSE stream" --> pb
     pb -- "HTTP checks from each region" --> targets
     pb -- "signed incident alerts" --> hook
+    pb -. "signed copy" .-> ops
     prom -- "scrape metrics, receive traces" --> pb
 ```
 
@@ -90,7 +92,7 @@ state, so it can run in any region or cloud.
 check results and incident events, keyed by monitor so each monitor's events stay in order. **Cassandra** holds the
 check history, which is the only data set that grows quickly. **Redis** holds the scheduling locks and passes
 status updates between instances. **Elasticsearch** powers search and can be rebuilt from Postgres at any time.
-**Keycloak** handles login.
+**Keycloak** handles sign-up, email verification, login and password resets.
 
 ## 4. Main flows
 
@@ -130,8 +132,9 @@ flowchart LR
     tx --> relay["Outbox relay"] --> hook["Webhook"]
 ```
 
-The incident and its alert are written in the same database transaction, so there is never an incident without
-an alert or an alert without an incident. The webhook call happens later, outside the transaction, and is retried
+The incident and its alerts are written in the same database transaction, so there is never an incident without
+its alerts or an alert without an incident. There is one alert row per destination: the monitor owner's webhook,
+if they registered one, and the operator's webhook, if one is configured. The webhook call happens later, outside the transaction, and is retried
 until it succeeds.
 
 ## 5. Design decisions
@@ -154,6 +157,12 @@ along with fault-tolerant state. The state lives on local disk, so each instance
 database transaction open across a network call or risk an alert for a change that rolled back. The outbox
 avoids both. Delivery is at-least-once, so each alert carries an `Idempotency-Key` the receiver can use to drop
 repeats.
+
+**Users bring their own webhook.** Alerts are only useful if they reach the person who owns the monitor, so each
+user registers one URL and gets a signing secret for it. The URL and secret are looked up when the alert is sent,
+not when it is queued, so a changed URL takes effect for alerts still waiting. Each destination has its own
+circuit breaker and claimed alerts are sent in parallel, so one user's slow or broken endpoint never delays
+anyone else's alerts.
 
 **Postgres stays the source of truth for search.** Search hits from Elasticsearch are re-read from Postgres before
 being returned, which filters out anything deleted or not owned by the caller. If Elasticsearch is down, saving
@@ -183,8 +192,15 @@ internal hostname and reads the response through the check results. Pulseboard b
 URL is checked when the monitor is saved. The agent checks every resolved IP again at connect time, which also
 stops DNS rebinding. On Kubernetes, a network policy only lets the agents reach the public internet.
 
+User webhooks are the other place a user picks a URL, and these calls come from the control-plane itself, which
+can reach the databases. They get the same treatment: a webhook must be `https` and public when it is saved, the
+HTTP client checks every resolved IP inside its DNS resolver before connecting, redirects are never followed and
+the response body is never read.
+
 Everything else:
 
+- Anyone can register, but an account only works after its email is verified. Passwords need at least 10
+  characters, and repeated wrong passwords lock the account for a growing period.
 - Every API call needs a Keycloak token. Monitors, history, incidents and status pages belong to the user in the
   token, and other users' IDs return 404.
 - Only the status pages and their live streams are public. They show monitor names and states, never URLs or
@@ -192,7 +208,8 @@ Everything else:
 - Live viewers are limited per instance: 500 per page, 1,000 per page owner and 5,000 in total. Streams close after
   10 minutes and browsers reconnect by themselves. The Ingress limits connections and requests per client IP.
 - The control-plane and the agents talk over mutual TLS.
-- The alert webhook URL comes from the operator, not from users, and every alert is signed with HMAC-SHA256.
+- Every alert is signed with HMAC-SHA256 using the destination's own secret. A user's secret is generated by
+  Pulseboard and only shown when it is created or rotated.
 - Containers run as a non-root user on a read-only filesystem with all Linux capabilities dropped.
 
 ## 7. When things fail
@@ -204,8 +221,8 @@ Everything else:
 - **Kafka is unreachable.** Publishing gives up after 8 seconds and the result is logged as lost. The scheduler keeps
   going.
 - **Elasticsearch is down.** Saving monitors still works. The index is rebuilt from Postgres on the next start.
-- **The webhook receiver is down.** Delivery is retried with a growing wait, from 5 seconds up to 5 minutes. A circuit
-  breaker stops hammering a receiver that keeps failing. After 10 attempts the alert is marked failed and counted
+- **A webhook receiver is down.** Delivery is retried with a growing wait, from 5 seconds up to 5 minutes. A circuit
+  breaker for that destination stops hammering it, while other users' alerts keep flowing. After 10 attempts the alert is marked failed and counted
   in the metrics.
 - **The relay crashes right after sending.** The alert is sent again when its lease runs out, and the receiver
   uses the idempotency key to ignore the repeat.

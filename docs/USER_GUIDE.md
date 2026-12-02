@@ -8,8 +8,8 @@ For how it works inside, see [design/HLD.md](design/HLD.md) and [design/LLD.md](
 ## 1. What you need
 
 - Docker Desktop, running, with about 6 GB of memory available.
-- Free local ports: 5432, 6379, 9092, 9042, 9200, 8081 (Keycloak), 8080 (API), 9080 (metrics), 9090 and 9091
-  (probe agent). If another project already uses 5432 or 6379, see [Troubleshooting](#10-troubleshooting).
+- Free local ports: 5432, 6379, 9092, 9042, 9200, 8081 (Keycloak), 8025 (local mail inbox), 8080 (API), 9080
+  (metrics), 9090 and 9091 (probe agent). If another project already uses 5432 or 6379, see [Troubleshooting](#11-troubleshooting).
 - To build from source or run tests: JDK 21 and Maven.
 
 ## 2. Start everything
@@ -29,22 +29,34 @@ Wait until this prints `{"status":"UP"}`:
 Invoke-RestMethod http://localhost:9080/actuator/health/readiness
 ```
 
-## 3. Sign in
+## 3. Create an account
 
-Pulseboard uses Keycloak. The local setup has a demo user, `demo` with password `demo`. Get a token (valid for
-5 minutes; run this again when calls start returning 401):
+Anyone can sign up:
+
+1. Open http://localhost:8081/realms/pulseboard/account and click **Sign in**, then **Register**.
+2. Fill in a username, email, name and a password of at least 10 characters.
+3. Keycloak sends a verification email. Locally every email lands in the Mailpit inbox at http://localhost:8025.
+   Open it and click the link.
+
+The account can now use the API. Each user only ever sees their own monitors, incidents, status pages and webhook.
+Forgotten passwords can be reset from the same sign-in page.
+
+There is also a ready-made demo user, `demo` with password `pulseboard-demo`, if you want to skip this step.
+
+## 4. Sign in
+
+Get a token with your username (or email) and password. It is valid for 5 minutes; run this again when calls start
+returning 401:
 
 ```powershell
 $tok = (Invoke-RestMethod -Method Post http://localhost:8081/realms/pulseboard/protocol/openid-connect/token `
-  -Body @{ grant_type = 'password'; client_id = 'pulseboard-api'; username = 'demo'; password = 'demo' }).access_token
+  -Body @{ grant_type = 'password'; client_id = 'pulseboard-api'; username = 'demo'; password = 'pulseboard-demo' }).access_token
 $h = @{ Authorization = "Bearer $tok" }
 ```
 
-To add more users, open the Keycloak admin console at http://localhost:8081 (local admin login `admin` / `admin`),
-pick the `pulseboard` realm and add a user with a first name, last name, email and password. Each user sees only
-their own monitors and pages.
+Five wrong passwords in a row lock the account for a minute, and the wait grows with further failures.
 
-## 4. Add a monitor
+## 5. Add a monitor
 
 ```powershell
 $m = Invoke-RestMethod -Method Post http://localhost:8080/api/monitors -Headers $h -ContentType 'application/json' -Body (@{
@@ -79,7 +91,7 @@ Invoke-RestMethod -Method Delete http://localhost:8080/api/monitors/$($m.id) -He
 
 On `PUT`, `name` and `url` are always required; any other field you leave out keeps its current value.
 
-## 5. See check results
+## 6. See check results
 
 After one or two intervals:
 
@@ -91,7 +103,7 @@ Invoke-RestMethod "http://localhost:8080/api/monitors/$($m.id)/history?limit=10"
 Optional query parameters: `from` and `to` (ISO times such as `2026-12-03T10:00:00Z`) and `limit` (default 100).
 History is kept for 90 days.
 
-## 6. Incidents
+## 7. Incidents
 
 An incident **opens** when a monitor fails 3 times within 2 minutes, and **resolves** when every region that
 reported in the last 5 minutes is up again.
@@ -104,7 +116,7 @@ To see one happen, create a monitor that is sure to fail, for example `expectedS
 `https://example.com`, with `intervalSeconds = 10`. Within about 30 seconds it shows an `OPEN` incident. Change
 `expectedStatus` back to 200 and it resolves.
 
-## 7. Public status page
+## 8. Public status page
 
 Pick a slug (3 to 63 characters: lowercase letters, digits, `-`) and the monitors to show (up to 50; up to 20
 pages per user):
@@ -129,19 +141,30 @@ new EventSource('/status/acme-status/stream')
 
 List or delete your pages: `GET /api/status-pages`, `DELETE /api/status-pages/{slug}`.
 
-## 8. Alerts
+## 9. Alerts
 
-Alerts go to one webhook that the operator sets. Add these to the `control-plane` service's `environment` in
-`docker-compose.yml` (or the `pulseboard-secrets` Secret on Kubernetes) and restart it:
+### Your own webhook
 
-```yaml
-ALERT_WEBHOOK_URL: https://hooks.example.com/pulseboard
-ALERT_WEBHOOK_SECRET: a-long-random-string
-```
+Register a URL and Pulseboard POSTs to it whenever one of your monitors opens or resolves an incident. It works with
+anything that accepts a JSON POST: your own endpoint, a Slack or Teams bridge, an automation tool, and so on.
 
 ```powershell
-docker compose --profile app up -d control-plane
+$wh = Invoke-RestMethod -Method Put http://localhost:8080/api/alert-webhook -Headers $h -ContentType 'application/json' `
+  -Body (@{ url = 'https://hooks.example.com/pulseboard' } | ConvertTo-Json)
+$wh.secret    # whsec_...  save this now, it is only shown once
 ```
+
+The URL must be `https` and point at a public address. The response includes a signing secret, which is only
+shown when the webhook is first created.
+
+| Call | What it does |
+|---|---|
+| `GET /api/alert-webhook` | Shows your webhook URL (never the secret) |
+| `PUT /api/alert-webhook` | Creates it, or changes the URL and keeps the secret |
+| `POST /api/alert-webhook/rotate-secret` | Issues a new secret and returns it |
+| `DELETE /api/alert-webhook` | Removes it; alerts not yet sent are dropped |
+
+### What arrives
 
 Each incident change is POSTed as JSON:
 
@@ -157,10 +180,29 @@ Each incident change is POSTed as JSON:
 - `X-Pulseboard-Signature: sha256=<hex>`: HMAC-SHA256 of the raw body with your secret. Recompute it and compare
   before trusting the request.
 
-Failed deliveries retry with growing waits for up to 10 attempts; the metric
-`pulseboard_outbox_rows{status="failed"}` counts alerts that gave up.
+Checking the signature in PowerShell:
 
-## 9. GraphQL and search
+```powershell
+$hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($secret))
+'sha256=' + ([BitConverter]::ToString($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($rawBody))) -replace '-', '').ToLower()
+```
+
+Failed deliveries are retried with growing waits for up to 10 attempts. Your endpoint should answer with a 2xx
+within 10 seconds; redirects are not followed.
+
+### Operator webhook
+
+Whoever runs Pulseboard can also receive a copy of every alert, for all users, by setting these on the
+`control-plane` service in `docker-compose.yml` (or in the `pulseboard-secrets` Secret on Kubernetes):
+
+```yaml
+ALERT_WEBHOOK_URL: https://hooks.example.com/pulseboard-ops
+ALERT_WEBHOOK_SECRET: a-long-random-string
+```
+
+The metric `pulseboard_outbox_rows{status="failed"}` counts alerts that ran out of retries.
+
+## 10. GraphQL and search
 
 ```powershell
 $q = @{ query = '{ searchMonitors(query: "websit") { name url latestResult { up latencyMs } incidents(limit: 3) { status openedAt } } }' } | ConvertTo-Json
@@ -171,18 +213,19 @@ Invoke-RestMethod -Method Post http://localhost:8080/graphql -Headers $h -Conten
 Queries: `monitors(limit, offset)`, `monitor(id)`, `searchMonitors(query, limit)`. Search tolerates typos and
 partial words and only returns your monitors.
 
-## 10. Troubleshooting
+## 11. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
 | `port is already allocated` for 5432 or 6379 | Another project uses the port. Stop it, or create `docker-compose.override.yml` with `services: { postgres: { ports: !reset [] }, redis: { ports: !reset [] } }`; the app still reaches them inside Docker |
 | Readiness stays down for minutes | `docker compose logs control-plane`. On a cold start Cassandra can take 1 to 2 minutes |
-| 401 from the API | Token expired; repeat step 3 |
+| 401 from the API | Token expired; repeat step 4 |
 | 400 `url` rejected | The address is private, loopback or not http(s); only public sites can be monitored |
 | Results show `no probe agent for region` | The local stack only runs `us-east` |
-| Login says "Account is not fully set up" | The Keycloak user needs first name, last name and email set |
+| Login says "Account is not fully set up" | The email is not verified yet; open the link in the Mailpit inbox at http://localhost:8025 |
+| `PUT /api/alert-webhook` returns 400 | The URL is not `https`, or it points at a private or internal address |
 
-## 11. Metrics and stopping
+## 12. Metrics and stopping
 
 - Control-plane metrics: http://localhost:9080/actuator/prometheus
 - Probe agent metrics: http://localhost:9091/metrics
@@ -196,7 +239,7 @@ docker compose --profile app down
 ## macOS / Linux equivalents
 
 ```bash
-TOK=$(curl -s -d 'grant_type=password&client_id=pulseboard-api&username=demo&password=demo' \
+TOK=$(curl -s -d 'grant_type=password&client_id=pulseboard-api&username=demo&password=pulseboard-demo' \
   http://localhost:8081/realms/pulseboard/protocol/openid-connect/token | jq -r .access_token)
 curl -s -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
   -d '{"name":"My website","url":"https://example.com","intervalSeconds":30}' http://localhost:8080/api/monitors

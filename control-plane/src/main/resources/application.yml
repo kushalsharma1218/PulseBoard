@@ -48,6 +48,8 @@ pulseboard:
   alerts:
     webhook-url: ${ALERT_WEBHOOK_URL:}
     webhook-secret: ${ALERT_WEBHOOK_SECRET:}
+    # user webhooks must be public https URLs; only turn this on for local development
+    allow-private-webhooks: ${ALERT_ALLOW_PRIVATE_WEBHOOKS:false}
   scheduler:
     enabled: true
     poll-millis: 5000
