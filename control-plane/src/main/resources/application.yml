@@ -5,10 +5,54 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/pulseboard}
     username: ${DB_USER:pulseboard}
     password: ${DB_PASSWORD:pulseboard}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${KEYCLOAK_JWKS:http://localhost:8081/realms/pulseboard/protocol/openid-connect/certs}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+  elasticsearch:
+    uris: ${ELASTICSEARCH_URI:http://localhost:9200}
+  graphql:
+    graphiql:
+      enabled: false
+  cassandra:
+    contact-points: ${CASSANDRA_CONTACT_POINTS:localhost:9042}
+    local-datacenter: ${CASSANDRA_DC:datacenter1}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    consumer:
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 8000   # must be >= linger.ms + request.timeout.ms; keep < ResultPublisher's 10s wait
   jpa:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+pulseboard:
+  scheduler:
+    enabled: true
+    poll-millis: 5000
+  probes:
+    # TLS is required unless explicitly allowed (local dev only). For mTLS set the PEM paths.
+    allow-plaintext: ${PROBE_ALLOW_PLAINTEXT:false}
+    tls:
+      ca-file: ${PROBE_TLS_CA:}
+      cert-file: ${PROBE_TLS_CERT:}
+      key-file: ${PROBE_TLS_KEY:}
+    endpoints:
+      us-east: ${PROBE_US_EAST:localhost:9090}
 management:
   endpoints:
     web:
