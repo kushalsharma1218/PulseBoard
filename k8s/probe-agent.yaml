@@ -16,7 +16,7 @@ spec:
         prometheus.io/path: /metrics
     spec:
       automountServiceAccountToken: false
-      # In a real multi-region setup pin each Deployment to nodes in that region, e.g.
+      # For a multi-region cluster, pin each Deployment to nodes in its region, e.g.
       # nodeSelector: {topology.kubernetes.io/region: us-east}
       securityContext:
         runAsNonRoot: true
@@ -83,7 +83,7 @@ spec:
         prometheus.io/path: /metrics
     spec:
       automountServiceAccountToken: false
-      # In a real multi-region setup pin each Deployment to nodes in that region, e.g.
+      # For a multi-region cluster, pin each Deployment to nodes in its region, e.g.
       # nodeSelector: {topology.kubernetes.io/region: eu-west}
       securityContext:
         runAsNonRoot: true

@@ -337,7 +337,8 @@ sequenceDiagram
     C->>C: validate slug format
     C->>SS: subscribe(slug)
     SS->>Svc: view(slug) (404 if no page)
-    SS->>SS: per-page cap (500) and per-instance cap (5000), else 503
+    SS->>SS: caps per instance: page 500, owner 1000, total 5000, else 503
+    Note over SS,B: stream closes after 10 min, EventSource reconnects
     SS-->>B: event: status (snapshot)
     loop every 15 s
         SS-->>B: comment "hb" (keeps proxies open)
@@ -411,7 +412,8 @@ On startup the index is rebuilt from Postgres (`reindexAll`), which repairs any 
 | `pulseboard.alerts.webhook-url` / `webhook-secret` | empty | Empty URL turns alerting off |
 | `pulseboard.alerts.max-attempts` | 10 | Before dead-lettering |
 | `pulseboard.status.cache-seconds` | 5 | Public view cache |
-| `pulseboard.status.max-subscribers-per-page` / `max-subscribers-total` | 500 / 5000 | SSE caps per instance |
+| `pulseboard.status.max-subscribers-per-page` / `-per-owner` / `-total` | 500 / 1000 / 5000 | SSE caps per instance |
+| `pulseboard.status.max-stream-minutes` | 10 | A stream is closed after this; clients reconnect |
 | `pulseboard.status.max-pages-per-owner` | 20 | Status pages per owner |
 | `pulseboard.cassandra.ttl-days` | 90 | History retention |
 | `pulseboard.kafka.partitions` | 6 | `check-results` partitions |

@@ -1,23 +1,18 @@
 # Pulseboard: High-Level Design
 
-## 1. Purpose
+## 1. Overview
 
-Pulseboard watches websites and APIs. Every monitor is checked on a fixed interval (default 30 s) from one or
-more regions. When a monitor keeps failing, Pulseboard opens an incident, sends an alert, and updates a
-public status page live. When it recovers, the incident is resolved the same way.
+Pulseboard watches websites and APIs. Each monitor is checked on a fixed interval, 30 seconds by default, from one
+or more regions. If a monitor keeps failing, Pulseboard opens an incident, sends an alert and updates the public
+status page right away. When the monitor recovers, the incident is resolved the same way.
 
-| Goal | How it is met |
-|---|---|
-| Checks from several regions | One probe agent per region, called over gRPC |
-| Exactly one check per monitor, region and interval, even with several control-plane instances | Redis locks with fencing tokens |
-| No lost results | Kafka with an idempotent producer (`acks=all`) |
-| Long history at low cost | Cassandra time series, 90-day TTL |
-| Few false alarms | Incidents open only after N failures inside a sliding window (default 3 in 120 s) |
-| Alerts never lost or doubled | Transactional outbox, retries with a circuit breaker, idempotency keys |
-| Live public status | Server-Sent Events, fanned out across instances with Redis pub/sub |
-| Safe for many users | Keycloak JWTs, per-owner data, SSRF protection in three layers |
+Most of the design comes from a few requirements:
 
-Non-goals: browser (synthetic) checks, a UI frontend, per-user alert channels (one operator webhook today).
+- A check should run exactly once per interval and region, no matter how many control-plane instances are up.
+- A check result, once taken, should not be lost on its way to storage or to incident detection.
+- One slow or failed response should not page anyone. Three failures in two minutes should.
+- An alert should never be dropped, and the receiver should be able to tell when it has seen one before.
+- A user-supplied URL must never let someone reach internal networks through the probes.
 
 ## 2. System context
 
@@ -39,18 +34,16 @@ flowchart LR
     prom -- "scrape metrics, receive traces" --> pb
 ```
 
-## 3. Containers
+## 3. Components
 
 ```mermaid
 flowchart TB
     subgraph clients["Clients"]
-        direction LR
         api["REST / GraphQL client"]
         pub["Status page viewer"]
     end
 
     subgraph cp["control-plane (Spring Boot, N replicas)"]
-        direction LR
         web["API layer<br/>REST, GraphQL, SSE"]
         sched["Scheduler"]
         hist["History writer"]
@@ -66,7 +59,6 @@ flowchart TB
     end
 
     subgraph data["data stores"]
-        direction LR
         pg[("PostgreSQL<br/>monitors, incidents,<br/>outbox, status pages")]
         kafka[["Kafka<br/>check-results,<br/>incident-events"]]
         cass[("Cassandra<br/>check history")]
@@ -86,22 +78,23 @@ flowchart TB
     cp -- "signed alerts" --> hook
 ```
 
-The arrows inside the control-plane are shown in the flows below.
+**control-plane** is a single Spring Boot service that holds the API, the scheduler, the Kafka consumers, the
+Kafka Streams job and the alert relay. Any number of copies can run side by side. They share the work through
+Redis locks, Kafka consumer groups and `SELECT ... FOR UPDATE SKIP LOCKED`, so adding replicas adds capacity
+without any coordination code.
 
-| Container | Responsibility | Scales by |
-|---|---|---|
-| control-plane | API, scheduling, stream processing, alert relay | Replicas (HPA on CPU). Locks, Kafka consumer groups and `SKIP LOCKED` share the work |
-| probe-agent | Runs one HTTP check per request and reports the outcome | Replicas per region |
-| PostgreSQL | Source of truth for monitors, incidents, outbox and status pages | Managed instance |
-| Kafka | Durable result and incident event streams (6 partitions, keyed by monitor) | Partitions |
-| Cassandra | Check history, partitioned by monitor and day | Nodes |
-| Redis | Scheduling locks, fencing counters, status update fan-out | Managed instance |
-| Elasticsearch | Typo-tolerant search over names and URLs (a repairable copy) | Nodes |
-| Keycloak | Issues the JWTs the API checks | Managed |
+**probe-agent** does one thing: given a URL, it makes the HTTP request and reports what happened. It keeps no
+state, so it can run in any region or cloud.
+
+**PostgreSQL** is the source of truth for monitors, incidents, pending alerts and status pages. **Kafka** carries
+check results and incident events, keyed by monitor so each monitor's events stay in order. **Cassandra** holds the
+check history, which is the only data set that grows quickly. **Redis** holds the scheduling locks and passes
+status updates between instances. **Elasticsearch** powers search and can be rebuilt from Postgres at any time.
+**Keycloak** handles login.
 
 ## 4. Main flows
 
-### 4.1 Check pipeline
+### 4.1 Running a check
 
 ```mermaid
 flowchart LR
@@ -115,7 +108,13 @@ flowchart LR
     kafka --> detect["Incident detector"]
 ```
 
-### 4.2 Incident and alert
+Time is cut into ticks of one interval each. Every instance tries to take the lock for the current tick, and only
+the winner calls the agent. The lock comes with a fencing token, a number that only goes up. Before publishing,
+the winner checks its token is still the newest. That covers the case where an instance pauses (a long GC, for
+example), its lock expires, another instance runs the next tick, and the first one wakes up and tries to publish
+an old result.
+
+### 4.2 Incidents and alerts
 
 ```mermaid
 flowchart LR
@@ -131,18 +130,40 @@ flowchart LR
     tx --> relay["Outbox relay"] --> hook["Webhook"]
 ```
 
-## 5. Key design decisions
+The incident and its alert are written in the same database transaction, so there is never an incident without
+an alert or an alert without an incident. The webhook call happens later, outside the transaction, and is retried
+until it succeeds.
 
-| Decision | Why | Trade-off |
-|---|---|---|
-| Separate probe agents behind gRPC | Real regional vantage points; agents hold no data and can run anywhere | Needs mTLS and certificate management |
-| Fencing tokens on top of a TTL lock | A TTL lock alone lets a paused holder write after expiry; the token rejects it | One extra Redis round trip per check |
-| Kafka between scheduler and consumers | Decouples checking from storage and detection; replayable | More infrastructure to run |
-| Kafka Streams sliding window | Exact "N failures in T seconds" with fault-tolerant local state | One streams app id per cluster; state on local disk |
-| Transactional outbox | Incident change and alert are committed atomically; delivery happens later and is retried | At-least-once, so receivers dedupe on `Idempotency-Key` |
-| Postgres as search source of truth | Elasticsearch can lag or fail; results are re-checked against Postgres | Search can briefly miss a just-written monitor |
-| SSE, not WebSockets | One-way updates, plain HTTP, simple proxies | Needs long proxy timeouts (set on the Ingress) |
-| Separate management port | Metrics and health never reach the public Ingress | One more port to configure |
+## 5. Design decisions
+
+**Probe agents as a separate service.** Checks need to come from different regions to tell a regional outage from
+a global one. Putting the HTTP client in its own small service makes that a deployment choice. The cost is
+certificate management for mutual TLS between the control-plane and the agents.
+
+**Fencing tokens on top of the lock.** A lock with an expiry alone isn't enough: a process that stalls past the
+expiry still believes it holds the lock. The token turns that into a check Redis can answer atomically. It costs one
+extra Redis call per check.
+
+**Kafka between checking and everything else.** The scheduler only has to get a result into Kafka. Storage, incident
+detection and anything added later read from the topic at their own pace, and can replay it.
+
+**Kafka Streams for detection.** "Three failures in two minutes" is a sliding window, and Kafka Streams provides that
+along with fault-tolerant state. The state lives on local disk, so each instance needs a writable volume.
+
+**Transactional outbox for alerts.** Calling the webhook inside the incident transaction would either hold a
+database transaction open across a network call or risk an alert for a change that rolled back. The outbox
+avoids both. Delivery is at-least-once, so each alert carries an `Idempotency-Key` the receiver can use to drop
+repeats.
+
+**Postgres stays the source of truth for search.** Search hits from Elasticsearch are re-read from Postgres before
+being returned, which filters out anything deleted or not owned by the caller. If Elasticsearch is down, saving
+a monitor still works, and the index is rebuilt on startup.
+
+**Server-Sent Events for status pages.** Updates only go one way, from server to browser. SSE is plain HTTP, works
+through ordinary proxies and reconnects on its own.
+
+**Metrics on a separate port.** Health checks and Prometheus metrics are served on port 9080, which the Ingress
+never routes. They don't need authentication because they aren't reachable from outside.
 
 ## 6. Security
 
@@ -157,26 +178,39 @@ flowchart TB
     l3 -- "public internet" --> ok(["check runs"])
 ```
 
-- **Authentication.** Keycloak JWTs are checked on every API call. Monitors, history, incidents and status-page
-  management are scoped to the token subject, and other owners' IDs behave as not found.
-- **Public surface.** Only `/status/{slug}` and its SSE stream are anonymous. They are cached for 5 s, capped
-  at 500 viewers per page per instance, and never include monitor URLs or IDs.
-- **Service to service.** Control-plane to agent traffic uses mTLS. Plaintext needs an explicit dev-only flag.
-- **Alerts.** The webhook URL is set by the operator, never by users. Bodies are HMAC-SHA256 signed.
-- **Pods.** Containers run as non-root on a read-only root filesystem with all capabilities dropped, under the
-  restricted Pod Security standard.
+The biggest risk in an uptime monitor is server-side request forgery: a user adds `http://169.254.169.254/` or an
+internal hostname and reads the response through the check results. Pulseboard blocks this three times over. The
+URL is checked when the monitor is saved. The agent checks every resolved IP again at connect time, which also
+stops DNS rebinding. On Kubernetes, a network policy only lets the agents reach the public internet.
 
-## 7. Reliability and failure modes
+Everything else:
 
-| Failure | Behaviour |
-|---|---|
-| A control-plane replica dies mid-check | Its lock expires; the next tick runs normally. A late result from it is rejected by the fencing check |
-| A region's agent is down | That region reports `down` ("no probe agent" or a connection error), so a real outage is not hidden |
-| Kafka unavailable | Publishing fails after 8 s and the check is logged as lost; the scheduler keeps running |
-| Elasticsearch down | Monitor writes still succeed; the index is repaired by the startup reindex |
-| Webhook receiver down | Retries with backoff (5 s doubling, up to 5 min); the circuit breaker defers calls; after 10 attempts the row is marked `FAILED` |
-| Relay crashes after sending | The lease expires and the alert is sent again; receivers dedupe by `Idempotency-Key` |
-| Redis pub/sub message lost | That update is missed; viewers get the next change, and the page stays correct on reload |
+- Every API call needs a Keycloak token. Monitors, history, incidents and status pages belong to the user in the
+  token, and other users' IDs return 404.
+- Only the status pages and their live streams are public. They show monitor names and states, never URLs or
+  IDs, and responses are cached for 5 seconds.
+- Live viewers are limited per instance: 500 per page, 1,000 per page owner and 5,000 in total. Streams close after
+  10 minutes and browsers reconnect by themselves. The Ingress limits connections and requests per client IP.
+- The control-plane and the agents talk over mutual TLS.
+- The alert webhook URL comes from the operator, not from users, and every alert is signed with HMAC-SHA256.
+- Containers run as a non-root user on a read-only filesystem with all Linux capabilities dropped.
+
+## 7. When things fail
+
+- **A control-plane instance dies mid-check.** Its lock expires and the next tick runs as usual. If it comes back
+  and tries to publish, the fencing check throws the result away.
+- **A region's agent is down.** Checks for that region come back as down instead of being skipped, so the problem
+  is visible.
+- **Kafka is unreachable.** Publishing gives up after 8 seconds and the result is logged as lost. The scheduler keeps
+  going.
+- **Elasticsearch is down.** Saving monitors still works. The index is rebuilt from Postgres on the next start.
+- **The webhook receiver is down.** Delivery is retried with a growing wait, from 5 seconds up to 5 minutes. A circuit
+  breaker stops hammering a receiver that keeps failing. After 10 attempts the alert is marked failed and counted
+  in the metrics.
+- **The relay crashes right after sending.** The alert is sent again when its lease runs out, and the receiver
+  uses the idempotency key to ignore the repeat.
+- **A pub/sub message is lost.** That one live update is missed. The next change brings the page up to date, and a
+  reload always shows the current state.
 
 ## 8. Deployment
 
@@ -196,28 +230,24 @@ flowchart TB
     pa1 & pa2 -- "egress: public internet only" --> net(("Targets"))
 ```
 
-Manifests live in `k8s/` (kustomize). The control-plane runs 2 to 6 replicas with an HPA at 70 % CPU and a PDB
-of `minAvailable: 1`.
+The manifests in `k8s/` deploy the two services. The databases, Kafka and Keycloak are expected to be managed
+services. The control-plane scales between 2 and 6 replicas on CPU, and a disruption budget keeps at least one
+running during node maintenance.
 
-## 9. Observability
+## 9. Monitoring
 
-| Signal | Source |
+| Metric | What it tells you |
 |---|---|
-| `pulseboard_checks_total{region,result}`, `pulseboard_check_latency_seconds` | control-plane `:9080/actuator/prometheus` |
-| `pulseboard_checks_stale_total` | fencing rejections (should stay near 0) |
-| `pulseboard_alerts_total{outcome}`, `pulseboard_outbox_rows{status}` | alert pipeline health; page on `status="failed" > 0` |
-| `pulseboard_status_subscribers` | live SSE connections |
-| `pulseboard_probe_checks_total`, `pulseboard_probe_check_duration_seconds` | each agent `:9091/metrics` |
-| Traces | OTLP over HTTP, sampled at 10 % by default |
+| `pulseboard_checks_total{region,result}` | Checks run, by region and up or down |
+| `pulseboard_check_latency_seconds` | Response time of monitored sites, by region |
+| `pulseboard_checks_stale_total` | Results thrown away by the fencing check; should stay near zero |
+| `pulseboard_alerts_total{outcome}` | Alerts sent, retried, deferred or given up |
+| `pulseboard_outbox_rows{status="failed"}` | Alerts that ran out of retries; worth paging on |
+| `pulseboard_status_subscribers` | Open live status page connections |
+| `pulseboard_probe_checks_total` | Checks handled by each agent |
 
-Labels are bounded: there are no per-monitor or URL labels, and unknown regions are reported as `other`.
+Labels never include monitor IDs or URLs, which keeps the number of time series small however many monitors
+exist. Traces go to an OpenTelemetry collector, with 10 % of requests sampled by default.
 
-## 10. Known limits
-
-- One global alert webhook; no per-user channels.
-- No API to replay `FAILED` (dead-lettered) alerts.
-- No GraphQL query depth or cost limit.
-- SSE pushes on incident changes only, not on every check.
-
-See [LLD.md](LLD.md) for components, schemas and sequences, and [../USER_GUIDE.md](../USER_GUIDE.md) for how
-to use it.
+The [low-level design](LLD.md) has the schemas, message formats and step-by-step sequences, and the
+[user guide](../USER_GUIDE.md) shows how to use it.

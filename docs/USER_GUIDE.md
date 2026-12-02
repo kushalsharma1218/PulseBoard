@@ -206,6 +206,6 @@ curl -N http://localhost:8080/status/acme-status/stream
 
 ## Deploying to Kubernetes
 
-See the Kubernetes section of the [README](../README.md#kubernetes): build and push both images, create the
+See the Kubernetes section of the [README](../README.md#deploying-to-kubernetes): build and push both images, create the
 secrets from `k8s/secret.example.yaml`, point `k8s/configmap.yaml` at your databases, then
 `kubectl apply -k k8s/`.
