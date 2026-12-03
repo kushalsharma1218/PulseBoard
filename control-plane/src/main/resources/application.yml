@@ -45,6 +45,13 @@ spring:
     hibernate:
       ddl-auto: validate
 pulseboard:
+  web:
+    # Keycloak realm URL as people's browsers reach it, and the client the browser app signs in with
+    oidc-authority: ${WEB_OIDC_AUTHORITY:http://localhost:8081/realms/pulseboard}
+    client-id: ${WEB_OIDC_CLIENT_ID:pulseboard-web}
+  monitors:
+    # 32 bytes, base64. Encrypts custom request headers; without it monitors cannot have custom headers.
+    secrets-key: ${MONITOR_SECRETS_KEY:}
   alerts:
     webhook-url: ${ALERT_WEBHOOK_URL:}
     webhook-secret: ${ALERT_WEBHOOK_SECRET:}

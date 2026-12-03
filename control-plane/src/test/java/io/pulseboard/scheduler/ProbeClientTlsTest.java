@@ -63,7 +63,7 @@ class ProbeClientTlsTest {
 
     private static ProbeClient client(Server s, boolean plaintext, String ca, String cert, String key) {
         return new ProbeClient(new ProbeProperties(Map.of("r", "localhost:" + s.getPort()), plaintext,
-                new ProbeProperties.Tls(ca, cert, key)));
+                new ProbeProperties.Tls(ca, cert, key)), new io.pulseboard.monitor.HeaderVault(""));
     }
 
     @Test

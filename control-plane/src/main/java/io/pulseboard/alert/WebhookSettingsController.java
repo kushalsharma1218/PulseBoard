@@ -42,7 +42,7 @@ public class WebhookSettingsController {
     public ResponseEntity<WebhookResponse> put(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody WebhookRequest req) {
         String url = req.url().trim();
         if (!webhooks.isAllowed(url)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "url must be a public https address");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "the address must use https and point at a public host");
         }
         boolean created = !webhooks.exists(jwt.getSubject());
         var w = webhooks.save(jwt.getSubject(), url);

@@ -1,15 +1,17 @@
 # Using Pulseboard
 
 This guide takes you from nothing to a monitored website with alerts and a public status page, on your own
-machine. Commands are shown for Windows PowerShell; macOS and Linux `curl` versions are at the end.
+machine. Everything can be done in the web app at http://localhost:8080 (sections 3 and 4). Sections 5 onwards
+show the same things through the API, for scripts. Commands are shown for Windows PowerShell; macOS and Linux
+`curl` versions are at the end.
 
 For how it works inside, see [design/HLD.md](design/HLD.md) and [design/LLD.md](design/LLD.md).
 
 ## 1. What you need
 
 - Docker Desktop, running, with about 6 GB of memory available.
-- Free local ports: 5432, 6379, 9092, 9042, 9200, 8081 (Keycloak), 8025 (local mail inbox), 8080 (API), 9080
-  (metrics), 9090 and 9091 (probe agent). If another project already uses 5432 or 6379, see [Troubleshooting](#11-troubleshooting).
+- Free local ports: 5432, 6379, 9092, 9042, 9200, 8081 (Keycloak), 8025 (local mail inbox), 8080 (web app and API), 9080
+  (metrics), 9090 and 9091 (probe agent). If another project already uses 5432 or 6379, see [Troubleshooting](#12-troubleshooting).
 - To build from source or run tests: JDK 21 and Maven.
 
 ## 2. Start everything
@@ -33,17 +35,52 @@ Invoke-RestMethod http://localhost:9080/actuator/health/readiness
 
 Anyone can sign up:
 
-1. Open http://localhost:8081/realms/pulseboard/account and click **Sign in**, then **Register**.
+1. Open http://localhost:8080 and click **Create an account**.
 2. Fill in a username, email, name and a password of at least 10 characters.
 3. Keycloak sends a verification email. Locally every email lands in the Mailpit inbox at http://localhost:8025.
-   Open it and click the link.
+   Open it and click the link. You land back in the web app, signed in.
 
-The account can now use the API. Each user only ever sees their own monitors, incidents, status pages and webhook.
-Forgotten passwords can be reset from the same sign-in page.
+Each user only ever sees their own monitors, incidents, status pages and webhook. Forgotten passwords can be reset
+from the sign-in page, and **Sign in** on http://localhost:8080 brings you back later.
 
 There is also a ready-made demo user, `demo` with password `pulseboard-demo`, if you want to skip this step.
 
-## 4. Sign in
+## 4. Use the web app
+
+The top bar has three parts: **Monitors**, **Status pages** and **Alerts**.
+
+**Monitors.** Click **Add monitor** and give it a name and the address to check. Optionally change the request
+method, the status code that counts as healthy (default 200), how often to check, and where to check from.
+Private, loopback and cloud metadata addresses are refused with a message under the field. The list shows each
+monitor's state and a strip of its recent checks, worst first, and refreshes every 30 seconds. Click a monitor to
+see its uptime, a response-time chart, its incidents and the latest checks; **Edit**, **Pause** and **Delete** are
+there too.
+
+Under **Response checks and request headers** a monitor can also:
+
+- **Send request headers**, for an address that needs an API key or token (`Authorization: Bearer …`,
+  `X-Api-Key: …`). Values are stored encrypted and never shown again; when editing, leave a saved value empty to
+  keep it. A check with headers does not follow redirects, so they are never sent anywhere else.
+- **Require text in the response**, such as `"status":"ok"`. A 200 that does not contain it counts as down. Only
+  the first 1 MB of the response is read.
+- **Treat slow responses as down**, for example anything slower than 2000 ms.
+
+Any of these failing counts like any other failed check: the status shows it straight away, and an incident opens
+if it keeps happening.
+
+**Status pages.** Give the page a title (the web address fills itself in from it) and tick the monitors to show,
+then click **Create page**. Its link opens a public page that anyone can visit without signing in, for example
+http://localhost:8080/status/acme-status. It shows a one-line summary ("Everything is working", or which monitor is
+down), each monitor's state, and updates by itself as checks come in. It never shows the monitored addresses.
+
+**Alerts.** Enter an https address and click **Turn on alerts**. The signing secret is shown once, with a **Copy**
+button; store it where your receiver can read it. From here you can also **Change address**, **Issue new secret**
+or **Turn off alerts**. What arrives at the address is described in [section 10](#10-alerts).
+
+A link into the app (a bookmark, or a link opened in a new tab) signs you in again without a password while your
+Keycloak session is alive.
+
+## 5. Sign in from scripts
 
 Get a token with your username (or email) and password. It is valid for 5 minutes; run this again when calls start
 returning 401:
@@ -56,7 +93,7 @@ $h = @{ Authorization = "Bearer $tok" }
 
 Five wrong passwords in a row lock the account for a minute, and the wait grows with further failures.
 
-## 5. Add a monitor
+## 6. Add a monitor
 
 ```powershell
 $m = Invoke-RestMethod -Method Post http://localhost:8080/api/monitors -Headers $h -ContentType 'application/json' -Body (@{
@@ -78,6 +115,9 @@ $m
 | `intervalSeconds` | no | 30 | 10 to 86400 |
 | `regions` | no | `["us-east"]` | One check per region per interval |
 | `enabled` | no | true | Set false to pause |
+| `headers` | no | none | Up to 10 `{ name, value }` sent with each check. Stored encrypted; responses only list `headerNames`. On `PUT`, a header with no value keeps its saved value and `[]` removes them all |
+| `bodyContains` | no | none | Text the response must contain (first 1 MB). Not with `HEAD`. `""` removes it |
+| `slowAfterMs` | no | none | A slower response counts as down. Up to 10000 (the check timeout); `0` removes it |
 
 Manage monitors:
 
@@ -91,7 +131,19 @@ Invoke-RestMethod -Method Delete http://localhost:8080/api/monitors/$($m.id) -He
 
 On `PUT`, `name` and `url` are always required; any other field you leave out keeps its current value.
 
-## 6. See check results
+A monitor for an API that needs a key, must answer `"status":"ok"` and should take under 2 seconds:
+
+```powershell
+Invoke-RestMethod -Method Post http://localhost:8080/api/monitors -Headers $h -ContentType 'application/json' -Body (@{
+  name = 'Orders API'
+  url = 'https://api.example.com/orders/health'
+  headers = @(@{ name = 'X-Api-Key'; value = 'your-key' })
+  bodyContains = '"status":"ok"'
+  slowAfterMs = 2000
+} | ConvertTo-Json -Depth 4)
+```
+
+## 7. See check results
 
 After one or two intervals:
 
@@ -103,7 +155,7 @@ Invoke-RestMethod "http://localhost:8080/api/monitors/$($m.id)/history?limit=10"
 Optional query parameters: `from` and `to` (ISO times such as `2026-12-03T10:00:00Z`) and `limit` (default 100).
 History is kept for 90 days.
 
-## 7. Incidents
+## 8. Incidents
 
 An incident **opens** when a monitor fails 3 times within 2 minutes, and **resolves** when every region that
 reported in the last 5 minutes is up again.
@@ -116,7 +168,7 @@ To see one happen, create a monitor that is sure to fail, for example `expectedS
 `https://example.com`, with `intervalSeconds = 10`. Within about 30 seconds it shows an `OPEN` incident. Change
 `expectedStatus` back to 200 and it resolves.
 
-## 8. Public status page
+## 9. Public status page
 
 Pick a slug (3 to 63 characters: lowercase letters, digits, `-`) and the monitors to show (up to 50; up to 20
 pages per user):
@@ -128,7 +180,9 @@ Invoke-RestMethod -Method Post http://localhost:8080/api/status-pages -Headers $
 
 Anyone can now open it, no sign-in needed:
 
-- Page data: http://localhost:8080/status/acme-status
+- The page, in a browser: http://localhost:8080/status/acme-status
+- Its data as JSON: the same address from a script, for example `Invoke-RestMethod http://localhost:8080/status/acme-status`
+  (only requests that ask for HTML get the page)
 - Live updates (Server-Sent Events): http://localhost:8080/status/acme-status/stream
 
 The page shows each monitor's name and state (`UP`, `DEGRADED`, `DOWN`, `UNKNOWN`) and never the URL. A browser
@@ -141,7 +195,7 @@ new EventSource('/status/acme-status/stream')
 
 List or delete your pages: `GET /api/status-pages`, `DELETE /api/status-pages/{slug}`.
 
-## 9. Alerts
+## 10. Alerts
 
 ### Your own webhook
 
@@ -202,7 +256,7 @@ ALERT_WEBHOOK_SECRET: a-long-random-string
 
 The metric `pulseboard_outbox_rows{status="failed"}` counts alerts that ran out of retries.
 
-## 10. GraphQL and search
+## 11. GraphQL and search
 
 ```powershell
 $q = @{ query = '{ searchMonitors(query: "websit") { name url latestResult { up latencyMs } incidents(limit: 3) { status openedAt } } }' } | ConvertTo-Json
@@ -213,7 +267,7 @@ Invoke-RestMethod -Method Post http://localhost:8080/graphql -Headers $h -Conten
 Queries: `monitors(limit, offset)`, `monitor(id)`, `searchMonitors(query, limit)`. Search tolerates typos and
 partial words and only returns your monitors.
 
-## 11. Troubleshooting
+## 12. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
@@ -225,7 +279,7 @@ partial words and only returns your monitors.
 | Login says "Account is not fully set up" | The email is not verified yet; open the link in the Mailpit inbox at http://localhost:8025 |
 | `PUT /api/alert-webhook` returns 400 | The URL is not `https`, or it points at a private or internal address |
 
-## 12. Metrics and stopping
+## 13. Metrics and stopping
 
 - Control-plane metrics: http://localhost:9080/actuator/prometheus
 - Probe agent metrics: http://localhost:9091/metrics

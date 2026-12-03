@@ -24,7 +24,10 @@ public class ProbeService extends ProbeGrpc.ProbeImplBase {
     public void check(CheckRequest req, StreamObserver<CheckResponse> out) {
         String method = req.getMethod().isBlank() ? "GET" : req.getMethod().toUpperCase();
         int expected = req.getExpectedStatus() == 0 ? 200 : req.getExpectedStatus();
-        CheckOutcome o = checker.check(new CheckSpec(req.getUrl(), method, expected, req.getTimeoutMs()));
+        var headers = req.getHeadersList().stream()
+                .map(h -> new io.pulseboard.net.HeaderRules.Header(h.getName(), h.getValue())).toList();
+        CheckOutcome o = checker.check(new CheckSpec(req.getUrl(), method, expected, req.getTimeoutMs(),
+                headers, req.getBodyContains(), req.getSlowAfterMs()));
         if (metrics != null) metrics.record(o.up(), o.latencyMs());
         out.onNext(CheckResponse.newBuilder()
                 .setUp(o.up()).setStatusCode(o.statusCode()).setLatencyMs(o.latencyMs())

@@ -95,5 +95,8 @@ services:
       KEYCLOAK_JWKS: http://keycloak:8080/realms/pulseboard/protocol/openid-connect/certs
       PROBE_ALLOW_PLAINTEXT: "true"
       PROBE_US_EAST: probe-agent-us-east:9090
+      PROBE_EU_WEST: ""   # the local stack runs one agent
       TRACING_SAMPLE_RATE: "0"   # no collector in local compose
+      # encrypts monitors' custom headers; a local-only key, use your own anywhere else
+      MONITOR_SECRETS_KEY: LTz/khyjs/xmKYf+2T2ACahZdkcVGarsEKn9LrYYKAU=
     ports: ["8080:8080", "9080:9080"]

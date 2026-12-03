@@ -11,16 +11,19 @@ sending the same alert twice.
 ## What it does
 
 - Checks HTTP endpoints every 10 seconds to 24 hours, from probe agents running in different regions
+- Can send an API key or token with each check (stored encrypted), require text in the response, and treat slow
+  responses as failures
 - Stores every result, with 90 days of history per monitor
 - Opens an incident after 3 failures in 2 minutes and resolves it once all regions are healthy again
 - Lets anyone create an account, with email verification, and keeps each user's data separate
 - Sends signed webhook alerts to each user's own endpoint, retried until they get through
 - Serves public status pages that update live in the browser
-- Offers a REST API and a GraphQL API with typo-tolerant search, behind Keycloak login
+- Comes with a web app for managing monitors, alerts and status pages, plus a REST API and a GraphQL API with
+  typo-tolerant search, all behind Keycloak login
 
 ## Tech stack
 
-Java 21, Spring Boot 3, gRPC, Kafka and Kafka Streams, PostgreSQL, Cassandra, Redis, Elasticsearch, Keycloak,
+Java 21, Spring Boot 3, React with TypeScript and Vite, gRPC, Kafka and Kafka Streams, PostgreSQL, Cassandra, Redis, Elasticsearch, Keycloak,
 Resilience4j, Micrometer with Prometheus and OpenTelemetry, Docker and Kubernetes. Tests use JUnit 5 and
 Testcontainers.
 
@@ -32,8 +35,9 @@ You need Docker. JDK 21 and Maven are only needed to build or run the tests outs
 docker compose --profile app up -d --build
 ```
 
-This starts the databases, Kafka, Keycloak, the control-plane and one probe agent. The API is on
-`http://localhost:8080` once `http://localhost:9080/actuator/health/readiness` says `UP`.
+This starts the databases, Kafka, Keycloak, the control-plane and one probe agent. Once
+`http://localhost:9080/actuator/health/readiness` says `UP`, open `http://localhost:8080`, create an account and add
+your first monitor. The API is on the same address.
 
 The [user guide](docs/USER_GUIDE.md) walks through creating an account, adding a monitor, reading results, creating
 a status page and setting up alerts. Sign-up emails go to a local inbox at `http://localhost:8025`.
@@ -49,6 +53,7 @@ mvn test
 ```
 probe-api/       gRPC contract and the shared check for private and internal addresses
 probe-agent/     the service that runs HTTP checks in each region
+web/             the browser app (React, TypeScript, Vite), packaged into the control-plane jar
 control-plane/   API, scheduler, result pipeline, incident detection, alerts, status pages
 k8s/             Kubernetes manifests (kustomize)
 docs/            user guide and design docs
@@ -67,6 +72,10 @@ breaker per destination. User webhooks are checked against private and internal 
 again on every send. Status pages get the
 change through Redis pub/sub and push it to open browsers over Server-Sent Events.
 
+The web app is a React single-page app built by Maven (which downloads its own Node) and served by the
+control-plane, so there is still one service to deploy. It signs people in through Keycloak with the
+authorization code flow and PKCE, and reads the same API anyone else would.
+
 More detail, with diagrams, is in the [high-level design](docs/design/HLD.md) and
 [low-level design](docs/design/LLD.md).
 
@@ -79,9 +88,11 @@ The main settings are environment variables:
 | `DB_URL`, `DB_USER`, `DB_PASSWORD` | local Postgres | database |
 | `REDIS_HOST`, `KAFKA_BOOTSTRAP`, `CASSANDRA_CONTACT_POINTS`, `ELASTICSEARCH_URI` | localhost | other services |
 | `KEYCLOAK_JWKS` | local Keycloak | where login tokens are verified |
+| `WEB_OIDC_AUTHORITY`, `WEB_OIDC_CLIENT_ID` | local Keycloak, `pulseboard-web` | where the web app sends people to sign in |
 | `PROBE_US_EAST`, `PROBE_EU_WEST` | `localhost:9090` | probe agent address for each region |
 | `PROBE_TLS_CA`, `PROBE_TLS_CERT`, `PROBE_TLS_KEY` | empty | certificates for talking to the agents |
 | `ALERT_WEBHOOK_URL`, `ALERT_WEBHOOK_SECRET` | empty | optional operator copy of every alert, and its signing key |
+| `MONITOR_SECRETS_KEY` | empty | 32 random bytes, base64 (`openssl rand -base64 32`); encrypts monitors' custom request headers. Without it monitors cannot have headers |
 | `TRACING_SAMPLE_RATE` | `0.1` | share of requests traced |
 
 Probe agents take `PROBE_REGION`, `PROBE_TLS_CERT`, `PROBE_TLS_KEY` and `PROBE_TLS_CLIENT_CA`.
@@ -102,7 +113,8 @@ docker build -f probe-agent/Dockerfile -t pulseboard/probe-agent:dev .
 ```
 
 Import `keycloak/pulseboard-realm.json` into your Keycloak and change its SMTP settings to your mail provider, so
-sign-up and password-reset emails go out. Then create the secrets listed in `k8s/secret.example.yaml`, point
+sign-up and password-reset emails go out. Set the `pulseboard-web` client's redirect URI and web origin to your
+public address, and set `WEB_OIDC_AUTHORITY` to your Keycloak realm's public URL. Then create the secrets listed in `k8s/secret.example.yaml`, point
 `k8s/configmap.yaml` at your databases, and apply:
 
 ```bash

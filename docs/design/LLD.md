@@ -29,7 +29,15 @@ flowchart LR
         graphql --> incident
         graphql --> search
         observability["observability"]
+        webpkg["web"]
     end
+    subgraph ui["web (React, built into META-INF/resources)"]
+        pages["pages: Monitors, MonitorDetail,<br/>MonitorEditor, StatusPages,<br/>Alerts, PublicStatus"]
+        apiclient["api.ts"] --> pages
+        auth["auth.ts<br/>oidc-client-ts, PKCE"]
+    end
+    webpkg -- "serves" --> ui
+    apiclient -- "REST, GraphQL" --> monitor
     scheduler -- "gRPC" --> ps
     monitor --> ap
 ```
@@ -37,7 +45,8 @@ flowchart LR
 | Package | Key classes | Job |
 |---|---|---|
 | `monitor` | `Monitor`, `MonitorController`, `MonitorRequest`, `UrlPolicy`, `@SafeUrl` | Monitor CRUD scoped to the owner; URL validation |
-| `security` | `SecurityConfig` | JWT resource server; public `/status/**`; actuator only on the management port |
+| `security` | `SecurityConfig` | JWT resource server; public `/status/**` and app files; Content-Security-Policy; actuator only on the management port |
+| `web` | `WebController`, `WebProperties`, `ApiErrors` | Serves the browser app and `/config.json`; error bodies with field messages |
 | `scheduler` | `CheckScheduler`, `FencedLock`, `ProbeClient`, `ProbeProperties` | Tick-based scheduling, Redis fencing, gRPC calls to agents |
 | `results` | `ResultPublisher`, `KafkaTopics` | Publish `CheckResult` JSON to `check-results` |
 | `history` | `ResultConsumer`, `ResultStore`, `CassandraSchema`, `HistoryController` | Write and read Cassandra history |
@@ -71,6 +80,10 @@ erDiagram
         varchar regions "comma separated"
         boolean enabled
         timestamptz created_at
+        text request_headers "AES-GCM sealed by HeaderVault"
+        varchar request_header_names "names only, comma separated"
+        varchar body_contains "optional"
+        int slow_after_ms "optional"
     }
     incidents {
         uuid id PK "chosen by the stream processor"
@@ -207,7 +220,7 @@ sequenceDiagram
     participant DNS as Filtering DNS resolver (in HttpChecker)
     participant T as Target
 
-    CP->>PS: Check(url, method, expected_status, timeout_ms)
+    CP->>PS: Check(url, method, expected_status, timeout_ms, headers, body_contains, slow_after_ms)
     PS->>HC: check(spec)
     HC->>DNS: resolve(host)
     alt any resolved IP not public
@@ -215,9 +228,9 @@ sequenceDiagram
         HC-->>PS: down, error "blocked address"
     else all public
         DNS-->>HC: addresses (the connection uses these exact IPs)
-        HC->>T: HTTP request, timeout <= 30 s, up to 3 redirects (each hop resolved and filtered again)
-        T-->>HC: status code
-        HC-->>PS: up = (status == expected), latency
+        HC->>T: HTTP request with any custom headers, hard deadline <= 30 s,<br/>up to 3 redirects (none when headers are set; each hop resolved and filtered again)
+        T-->>HC: status code, then the first 1 MB of the body only if body_contains is set
+        HC-->>PS: up = status == expected and not slower than slow_after_ms and body contains the text
     end
     PS-->>CP: CheckResponse + region
 ```
@@ -225,6 +238,18 @@ sequenceDiagram
 Checking inside the resolver closes the DNS-rebinding gap: the IP that was checked is the IP connected to.
 `AddressPolicy.isPublic` rejects loopback, private, link-local (including 169.254.169.254), CGNAT, multicast,
 reserved, unique-local IPv6, and NAT64 / 6to4 / IPv4-mapped forms of those.
+
+Custom headers usually carry an API key or token, so:
+
+- `HeaderVault` seals them with AES-256-GCM before they are stored, using `MONITOR_SECRETS_KEY` and the monitor id
+  as associated data (a sealed value copied to another row does not open). The API returns header names only.
+- `HeaderRules` (in `probe-api`) is checked by both the control plane when saving and the agent before sending: at
+  most 10, valid names, no line breaks in values, and no `Host`, `Content-Length`, `Connection` or other headers
+  that change how the request is sent.
+- A check with headers does not follow redirects, so they cannot be passed on to another host.
+- If the saved headers cannot be decrypted (for example after a key change) the control plane records a failed
+  check without calling the agent, rather than checking without them.
+- A watchdog cancels each check at its deadline, so a target trickling its body cannot hold an agent thread.
 
 ## 5. Incident detection (Kafka Streams)
 
@@ -409,7 +434,29 @@ sequenceDiagram
 
 On startup the index is rebuilt from Postgres (`reindexAll`), which repairs any drift.
 
-## 10. API reference
+## 10. Web app
+
+The `web` Maven module runs `npm ci`, `vite build` and `vitest` through frontend-maven-plugin with a pinned Node
+20, and writes the build to `META-INF/resources`, which Spring Boot serves from the control-plane jar.
+
+| Path | Served as |
+|---|---|
+| `/`, `/app`, `/app/**` | `index.html`; the React router picks the screen |
+| `/status/{slug}` with `Accept: text/html` | `index.html`, which renders the public page and opens the SSE stream |
+| `/status/{slug}` with `Accept: application/json` | `StatusPageView` JSON, as before |
+| `/config.json` | `{oidcAuthority, clientId, regions}` so the same build works in any environment |
+| `/assets/**`, `/favicon.svg` | Hashed build output |
+
+Sign-in uses the Keycloak client `pulseboard-web` (public, authorization code with PKCE S256, no password
+grant). Tokens live in `sessionStorage` and are refreshed with the refresh token before they expire. Every call
+sends `Authorization: Bearer`; a 401 sends the user back through sign-in. The Content-Security-Policy allows only
+`'self'` scripts and styles, and network calls to the API and the Keycloak origin, so the UI draws charts with SVG
+attributes rather than inline styles.
+
+The monitor list loads everything with one GraphQL query (`monitors { latestResult incidents(limit: 1) }`) and the
+last 30 checks per monitor from `/history` for the check strip. It refreshes every 30 seconds.
+
+## 11. API reference
 
 | Method and path | Auth | Notes |
 |---|---|---|
@@ -427,9 +474,12 @@ On startup the index is rebuilt from Postgres (`reindexAll`), which repairs any 
 
 `MonitorRequest`: `name` (required, up to 200 chars), `url` (http or https, public), `method` (GET, HEAD, POST, PUT),
 `expectedStatus` (100 to 599, default 200), `intervalSeconds` (10 to 86400, default 30), `regions`
-(default `["us-east"]`), `enabled` (default true).
+(default `["us-east"]`), `enabled` (default true), `headers` (up to 10 `{name, value}`; on update a header with
+no value keeps its saved value, an empty list removes them all), `bodyContains` (up to 500 chars, not with HEAD;
+empty removes it), `slowAfterMs` (0 to 10000; 0 removes it). On update, fields left out keep their value. The
+response has `headerNames` but never header values.
 
-## 11. Configuration reference
+## 12. Configuration reference
 
 | Property | Default | Meaning |
 |---|---|---|
@@ -448,3 +498,6 @@ On startup the index is rebuilt from Postgres (`reindexAll`), which repairs any 
 | `pulseboard.cassandra.ttl-days` | 90 | History retention |
 | `pulseboard.kafka.partitions` | 6 | `check-results` partitions |
 | `management.server.port` | 9080 | Actuator port |
+| `pulseboard.web.oidc-authority` | `http://localhost:8081/realms/pulseboard` | Keycloak realm URL as browsers reach it |
+| `pulseboard.web.client-id` | `pulseboard-web` | Keycloak client the web app signs in with |
+| `pulseboard.monitors.secrets-key` | empty | 32 bytes, base64. Encrypts custom request headers; empty means monitors cannot have them |

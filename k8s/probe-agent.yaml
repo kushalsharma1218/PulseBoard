@@ -30,7 +30,7 @@ spec:
             - {name: grpc, containerPort: 9090}
             - {name: metrics, containerPort: 9091}
           env:
-            - {name: PROBE_us-east, value: us-east}
+            - {name: PROBE_REGION, value: us-east}
             - {name: PROBE_TLS_CERT, value: /tls/tls.crt}
             - {name: PROBE_TLS_KEY, value: /tls/tls.key}
             - {name: PROBE_TLS_CLIENT_CA, value: /tls/ca.crt}   # mTLS: only the control-plane may call
@@ -97,7 +97,7 @@ spec:
             - {name: grpc, containerPort: 9090}
             - {name: metrics, containerPort: 9091}
           env:
-            - {name: PROBE_eu-west, value: eu-west}
+            - {name: PROBE_REGION, value: eu-west}
             - {name: PROBE_TLS_CERT, value: /tls/tls.crt}
             - {name: PROBE_TLS_KEY, value: /tls/tls.key}
             - {name: PROBE_TLS_CLIENT_CA, value: /tls/ca.crt}   # mTLS: only the control-plane may call

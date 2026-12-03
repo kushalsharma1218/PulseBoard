@@ -7,7 +7,9 @@ import io.grpc.ManagedChannel;
 import io.grpc.TlsChannelCredentials;
 import java.io.File;
 import java.io.IOException;
+import io.pulseboard.monitor.HeaderVault;
 import io.pulseboard.monitor.Monitor;
+import io.pulseboard.probe.v1.Header;
 import io.pulseboard.probe.v1.CheckRequest;
 import io.pulseboard.probe.v1.CheckResponse;
 import io.pulseboard.probe.v1.ProbeGrpc;
@@ -26,10 +28,12 @@ public class ProbeClient {
     private final Map<String, String> endpoints;
     private final ChannelCredentials credentials;
     private final Map<String, ManagedChannel> channels = new ConcurrentHashMap<>();
+    private final HeaderVault vault;
 
-    public ProbeClient(ProbeProperties props) {
+    public ProbeClient(ProbeProperties props, HeaderVault vault) {
         this.endpoints = props.endpoints();
         this.credentials = credentials(props);
+        this.vault = vault;
     }
 
     /** TLS unless plaintext was explicitly allowed; mTLS when a client cert/key is configured. */
@@ -52,11 +56,21 @@ public class ProbeClient {
     public CheckResult check(Monitor m, String region) {
         String endpoint = endpoints.get(region);
         if (endpoint == null) return down(m, region, "no probe agent configured for region " + region);
+        CheckRequest.Builder req = CheckRequest.newBuilder().setUrl(m.getUrl()).setMethod(m.getMethod())
+                .setExpectedStatus(m.getExpectedStatus()).setTimeoutMs(CHECK_TIMEOUT_MS);
+        if (m.getBodyContains() != null) req.setBodyContains(m.getBodyContains());
+        if (m.getSlowAfterMs() != null) req.setSlowAfterMs(m.getSlowAfterMs());
+        try {
+            // Without its headers the check would test something else (usually a 401), so it is not sent at all.
+            vault.open(m.getId(), m.getRequestHeaders())
+                    .forEach(h -> req.addHeaders(Header.newBuilder().setName(h.name()).setValue(h.value())));
+        } catch (HeaderVault.UnreadableException e) {
+            return down(m, region, e.getMessage());
+        }
         try {
             CheckResponse r = ProbeGrpc.newBlockingStub(channels.computeIfAbsent(endpoint, this::open))
                     .withDeadlineAfter(CHECK_TIMEOUT_MS + 3_000L, TimeUnit.MILLISECONDS)
-                    .check(CheckRequest.newBuilder().setUrl(m.getUrl()).setMethod(m.getMethod())
-                            .setExpectedStatus(m.getExpectedStatus()).setTimeoutMs(CHECK_TIMEOUT_MS).build());
+                    .check(req.build());
             return new CheckResult(m.getId(), region, r.getUp(), r.getStatusCode(), r.getLatencyMs(),
                     r.getError(), Instant.now());
         } catch (RuntimeException e) {

@@ -15,6 +15,7 @@
   <modules>
     <module>probe-api</module>
     <module>probe-agent</module>
+    <module>web</module>
     <module>control-plane</module>
   </modules>
   <dependencyManagement>

@@ -1,6 +1,10 @@
 package io.pulseboard.monitor;
 
+import io.pulseboard.net.HeaderRules;
+import io.pulseboard.net.HeaderRules.Header;
 import io.pulseboard.search.MonitorChanged;
+import io.pulseboard.web.FieldProblem;
+import java.util.ArrayList;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.List;
@@ -19,10 +23,12 @@ public class MonitorController {
 
     private final MonitorRepository repo;
     private final ApplicationEventPublisher events;
+    private final HeaderVault vault;
 
-    public MonitorController(MonitorRepository repo, ApplicationEventPublisher events) {
+    public MonitorController(MonitorRepository repo, ApplicationEventPublisher events, HeaderVault vault) {
         this.repo = repo;
         this.events = events;
+        this.vault = vault;
     }
 
     @PostMapping
@@ -31,6 +37,7 @@ public class MonitorController {
                                                   @Valid @RequestBody MonitorRequest req) {
         Monitor m = new Monitor(UUID.randomUUID(), jwt.getSubject());
         m.apply(req);
+        applyRequestOptions(m, req);
         MonitorResponse saved = repo.save(m).toResponse();
         events.publishEvent(new MonitorChanged(saved.id()));
         return ResponseEntity.created(URI.create("/api/monitors/" + saved.id())).body(saved);
@@ -52,6 +59,7 @@ public class MonitorController {
                                   @Valid @RequestBody MonitorRequest req) {
         Monitor m = owned(jwt, id);
         m.apply(req);
+        applyRequestOptions(m, req);
         events.publishEvent(new MonitorChanged(id));
         return m.toResponse();
     }
@@ -62,6 +70,42 @@ public class MonitorController {
     public void delete(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
         repo.delete(owned(jwt, id));
         events.publishEvent(new MonitorChanged(id));
+    }
+
+    /** Headers (merged with the saved values, then encrypted) and checks that depend on more than one field. */
+    private void applyRequestOptions(Monitor m, MonitorRequest req) {
+        if (req.headers() != null) {
+            List<Header> saved = null;
+            List<Header> merged = new ArrayList<>();
+            for (MonitorRequest.HeaderInput in : req.headers()) {
+                String name = in.name().trim();
+                if (in.value() != null) {
+                    merged.add(new Header(name, in.value()));
+                    continue;
+                }
+                if (saved == null) saved = savedHeaders(m);
+                Header old = saved.stream().filter(h -> h.name().equalsIgnoreCase(name)).findFirst()
+                        .orElseThrow(() -> new FieldProblem("headers", "enter a value for the " + name + " header"));
+                merged.add(new Header(name, old.value()));
+            }
+            String problem = HeaderRules.problem(merged);
+            if (problem != null) throw new FieldProblem("headers", problem);
+            if (!merged.isEmpty() && !vault.enabled()) {
+                throw new FieldProblem("headers", "custom headers are turned off on this server");
+            }
+            m.setRequestHeaders(vault.seal(m.getId(), merged), merged.stream().map(Header::name).toList());
+        }
+        if ("HEAD".equals(m.getMethod()) && m.getBodyContains() != null) {
+            throw new FieldProblem("bodyContains", "a HEAD request has no body to check; use GET");
+        }
+    }
+
+    private List<Header> savedHeaders(Monitor m) {
+        try {
+            return vault.open(m.getId(), m.getRequestHeaders());
+        } catch (HeaderVault.UnreadableException e) {
+            throw new FieldProblem("headers", e.getMessage());
+        }
     }
 
     private Monitor owned(Jwt jwt, UUID id) {

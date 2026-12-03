@@ -17,6 +17,15 @@ message CheckRequest {
   string method = 2;          // GET, HEAD, POST, PUT (default GET)
   int32 expected_status = 3;  // default 200
   int32 timeout_ms = 4;       // default 10000, capped at 30000
+  // Sent as given. When any are set, redirects are not followed, so they never reach another host.
+  repeated Header headers = 5;
+  string body_contains = 6;   // when set, the response body (first 1 MB) must contain this text
+  int32 slow_after_ms = 7;    // when set, a slower response counts as down
+}
+
+message Header {
+  string name = 1;
+  string value = 2;
 }
 
 message CheckResponse {

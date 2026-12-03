@@ -41,6 +41,7 @@ flowchart LR
 ```mermaid
 flowchart TB
     subgraph clients["Clients"]
+        ui["Web app (browser)"]
         api["REST / GraphQL client"]
         pub["Status page viewer"]
     end
@@ -80,7 +81,12 @@ flowchart TB
     cp -- "signed alerts" --> hook
 ```
 
-**control-plane** is a single Spring Boot service that holds the API, the scheduler, the Kafka consumers, the
+**web app** is a React single-page app packaged inside the control-plane jar. People sign in through Keycloak
+(authorization code flow with PKCE) and the app calls the same REST and GraphQL API as any other client. The
+public status page is part of it too: a browser opening `/status/{slug}` gets the page, while scripts asking for
+JSON get the data.
+
+**control-plane** is a single Spring Boot service that serves the web app and holds the API, the scheduler, the Kafka consumers, the
 Kafka Streams job and the alert relay. Any number of copies can run side by side. They share the work through
 Redis locks, Kafka consumer groups and `SELECT ... FOR UPDATE SKIP LOCKED`, so adding replicas adds capacity
 without any coordination code.
@@ -197,12 +203,18 @@ can reach the databases. They get the same treatment: a webhook must be `https` 
 HTTP client checks every resolved IP inside its DNS resolver before connecting, redirects are never followed and
 the response body is never read.
 
+Custom request headers on monitors usually hold someone's API key, so they are encrypted before they are stored,
+never returned by the API, and never sent along a redirect.
+
 Everything else:
 
 - Anyone can register, but an account only works after its email is verified. Passwords need at least 10
   characters, and repeated wrong passwords lock the account for a growing period.
 - Every API call needs a Keycloak token. Monitors, history, incidents and status pages belong to the user in the
   token, and other users' IDs return 404.
+- The web app's files are public, but every piece of data it shows comes from the API with the signed-in user's
+  token. A Content-Security-Policy only lets pages run the app's own scripts and talk to the API and Keycloak, and
+  pages cannot be framed by other sites.
 - Only the status pages and their live streams are public. They show monitor names and states, never URLs or
   IDs, and responses are cached for 5 seconds.
 - Live viewers are limited per instance: 500 per page, 1,000 per page owner and 5,000 in total. Streams close after

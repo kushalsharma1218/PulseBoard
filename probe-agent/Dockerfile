@@ -4,6 +4,7 @@ WORKDIR /src
 COPY pom.xml .
 COPY probe-api probe-api
 COPY probe-agent probe-agent
+COPY web/pom.xml web/pom.xml
 COPY control-plane control-plane
 RUN mvn -B -q -pl probe-agent -am -DskipTests package
 
