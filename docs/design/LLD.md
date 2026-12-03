@@ -333,7 +333,11 @@ stateDiagram-v2
 The Resilience4j stack is `Retry(CircuitBreaker(httpCall))`: 3 quick in-process tries per attempt (200 ms apart),
 and a count-based breaker that opens after repeated failures so a dead receiver is not hammered. Breakers come
 from a registry keyed by destination (`alert-webhook` for the operator, `owner:<sub>` for each user), so one
-user's failing endpoint only defers their own alerts. Connect timeout is 5 s and response timeout 10 s.
+user's failing endpoint only defers their own alerts. Connect timeout is 5 s and the socket timeout 10 s, and on
+top of that every attempt has a hard 15 s deadline: a watchdog aborts the request when it runs out, so a receiver
+that trickles its response a byte at a time cannot hold a delivery open. The relay also waits for its batch only
+until the worst case of all retries hitting that deadline, then abandons what is left; those rows are retried
+when their lease expires.
 
 User webhooks go through a separate Apache HttpClient whose `DnsResolver` rejects any resolved address that
 `AddressPolicy.isPublic` refuses, the same filter the probe agent uses.
@@ -436,6 +440,7 @@ On startup the index is rebuilt from Postgres (`reindexAll`), which repairs any 
 | `pulseboard.alerts.webhook-url` / `webhook-secret` | empty | Operator copy of every alert; empty turns it off |
 | `pulseboard.alerts.allow-private-webhooks` | false | Lets user webhooks use http and private addresses (local development only) |
 | `pulseboard.alerts.max-attempts` | 10 | Before dead-lettering |
+| `pulseboard.alerts.delivery-timeout-seconds` | 15 | Hard limit on one HTTP attempt |
 | `pulseboard.status.cache-seconds` | 5 | Public view cache |
 | `pulseboard.status.max-subscribers-per-page` / `-per-owner` / `-total` | 500 / 1000 / 5000 | SSE caps per instance |
 | `pulseboard.status.max-stream-minutes` | 10 | A stream is closed after this; clients reconnect |

@@ -188,7 +188,7 @@ $hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.Get
 ```
 
 Failed deliveries are retried with growing waits for up to 10 attempts. Your endpoint should answer with a 2xx
-within 10 seconds; redirects are not followed.
+within 15 seconds; redirects are not followed.
 
 ### Operator webhook
 

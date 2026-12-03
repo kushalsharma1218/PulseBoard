@@ -48,6 +48,7 @@ class OwnerWebhookIT extends AbstractIT {
         r.add("pulseboard.alerts.retry-attempts", () -> "1");
         r.add("pulseboard.alerts.circuit-minimum-calls", () -> "2");
         r.add("pulseboard.alerts.circuit-open-seconds", () -> "60");
+        r.add("pulseboard.alerts.delivery-timeout-seconds", () -> "1");
     }
 
     @Autowired IncidentWriter writer;
@@ -199,5 +200,25 @@ class OwnerWebhookIT extends AbstractIT {
         assertThat(relay.runOnce()).isEqualTo(1);
         assertThat(row(ok)).containsEntry("status", "SENT");
         HOOK.verify(1, postRequestedFor(urlEqualTo("/healthy")));
+    }
+
+    @Test
+    void aReceiverThatNeverFinishesAnsweringIsCutOffWithoutDelayingOthers() throws Exception {
+        String slow = owner(), fast = owner();
+        // 4 s is under the 10 s socket timeout, so only the hard per-delivery deadline (1 s here) stops it.
+        HOOK.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post("/slow").willReturn(ok().withFixedDelay(4000)));
+        register(slow, hook("/slow"));
+        register(fast, hook("/fast"));
+        UUID stuck = openIncident(monitor(slow));
+        UUID ok = openIncident(monitor(fast));
+
+        long start = System.nanoTime();
+        assertThat(relay.runOnce()).isEqualTo(1);
+        long tookMs = (System.nanoTime() - start) / 1_000_000;
+
+        assertThat(tookMs).as("relay run time").isLessThan(3000);
+        assertThat(row(ok)).containsEntry("status", "SENT");
+        assertThat(row(stuck)).containsEntry("status", "PENDING").containsEntry("attempts", 1);
+        assertThat(row(stuck).get("last_error").toString()).contains("did not answer within");
     }
 }

@@ -15,6 +15,10 @@ import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.apache.hc.client5.http.SystemDefaultDnsResolver;
@@ -51,8 +55,16 @@ public class WebhookNotifier {
     private final CloseableHttpClient untrusted;
     private final CircuitBreakerRegistry breakers;
     private final Retry retry;
+    private final long deadlineMillis;
+    /** Aborts requests that run past their deadline. Socket timeouts alone only limit the gap between bytes. */
+    private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "alert-webhook-deadline");
+        t.setDaemon(true);
+        return t;
+    });
 
     public WebhookNotifier(AlertProperties props) {
+        this.deadlineMillis = props.deliveryTimeoutSeconds() * 1000L;
         this.trusted = client(false);
         this.untrusted = client(!props.allowPrivateWebhooks());
         this.breakers = CircuitBreakerRegistry.of(CircuitBreakerConfig.custom()
@@ -87,9 +99,15 @@ public class WebhookNotifier {
         req.setHeader("X-Pulseboard-Signature", "sha256=" + sign(t.secret(), m.payload()));
         req.setEntity(new StringEntity(m.payload(), ContentType.APPLICATION_JSON));
         CloseableHttpClient client = t.untrusted() ? untrusted : trusted;
+        ScheduledFuture<?> deadline = watchdog.schedule(req::cancel, deadlineMillis, TimeUnit.MILLISECONDS);
         // executeOpen + close: the response body is never read.
         try (ClassicHttpResponse resp = client.executeOpen(null, req, null)) {
             if (resp.getCode() / 100 != 2) throw new IOException("webhook returned " + resp.getCode());
+        } catch (IOException e) {
+            if (req.isCancelled()) throw new IOException("webhook did not answer within " + deadlineMillis + " ms");
+            throw e;
+        } finally {
+            deadline.cancel(false);
         }
     }
 

@@ -10,6 +10,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -57,17 +59,29 @@ public class OutboxRelay {
         }
     }
 
-    /** @return number of alerts delivered in this run. */
+    /**
+     * Each delivery already has a hard deadline in {@link WebhookNotifier}. The batch gets one too, as a backstop,
+     * so the relay always comes back for the next poll. Anything still running then is abandoned and its row is
+     * retried when the lease runs out.
+     *
+     * @return number of alerts delivered in this run.
+     */
     public int runOnce() {
         List<OutboxMessage> claimed = claim();
         if (claimed.isEmpty()) return 0;
-        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+        try {
             List<Future<Boolean>> results = new ArrayList<>();
             for (OutboxMessage m : claimed) results.add(pool.submit(() -> handle(m)));
+            long batchDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(props.maxDeliveryMillis() + 5_000);
             int delivered = 0;
             for (Future<Boolean> f : results) {
                 try {
-                    if (f.get()) delivered++;
+                    if (f.get(Math.max(0, batchDeadline - System.nanoTime()), TimeUnit.NANOSECONDS)) delivered++;
+                } catch (TimeoutException e) {
+                    f.cancel(true);
+                    metrics.deferred();
+                    log.warn("alert delivery still running at the batch deadline; it will be retried after its lease");
                 } catch (ExecutionException e) {
                     log.error("alert delivery task failed", e.getCause());
                 } catch (InterruptedException e) {
@@ -76,6 +90,8 @@ public class OutboxRelay {
                 }
             }
             return delivered;
+        } finally {
+            pool.shutdownNow();
         }
     }
 

@@ -20,11 +20,14 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param circuitOpenSeconds    how long a breaker stays open before probing again
  * @param batchSize             rows claimed per relay run
  * @param leaseSeconds          a claimed row is invisible to other relays for this long
+ * @param deliveryTimeoutSeconds hard limit on one HTTP attempt, from connect to response headers; the request
+ *                              is aborted when it runs out, however slowly the receiver is trickling bytes
  */
 @ConfigurationProperties("pulseboard.alerts")
 public record AlertProperties(String webhookUrl, String webhookSecret, boolean allowPrivateWebhooks,
                               int maxAttempts, int retryAttempts, long retryWaitMillis,
-                              int circuitMinimumCalls, int circuitOpenSeconds, int batchSize, int leaseSeconds) {
+                              int circuitMinimumCalls, int circuitOpenSeconds, int batchSize, int leaseSeconds,
+                              int deliveryTimeoutSeconds) {
 
     public AlertProperties {
         webhookUrl = webhookUrl == null ? "" : webhookUrl.trim();
@@ -36,6 +39,12 @@ public record AlertProperties(String webhookUrl, String webhookSecret, boolean a
         if (circuitOpenSeconds <= 0) circuitOpenSeconds = 30;
         if (batchSize <= 0) batchSize = 20;
         if (leaseSeconds <= 0) leaseSeconds = 60;
+        if (deliveryTimeoutSeconds <= 0) deliveryTimeoutSeconds = 15;
+    }
+
+    /** Upper bound on one row's delivery: every retry hitting the hard limit, plus the waits between them. */
+    public long maxDeliveryMillis() {
+        return retryAttempts * (deliveryTimeoutSeconds * 1000L + retryWaitMillis);
     }
 
     public boolean operatorEnabled() { return !webhookUrl.isBlank(); }
